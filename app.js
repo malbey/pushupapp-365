@@ -2,7 +2,7 @@
   'use strict';
 
   // If you already added your Firebase Realtime Database URL, paste it back inside the quotes below:
-  const DEFAULT_SERVER_DB_URL = '';
+  const DEFAULT_SERVER_DB_URL = 'https://pushupapp-cc926-default-rtdb.europe-west1.firebasedatabase.app/';
 
   // ---- Config & Constants ----
   const CHALLENGE_YEAR = 2027;
