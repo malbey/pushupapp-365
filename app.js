@@ -3,7 +3,7 @@
 
   // ---- Firebase Config ----
   // Paste your Firebase Realtime Database URL below (required for online registration & friends sync).
-  const DEFAULT_SERVER_DB_URL = '';
+  const DEFAULT_SERVER_DB_URL = 'https://pushupapp-cc926-default-rtdb.europe-west1.firebasedatabase.app/';
   // Optional: Paste your Firebase Web API Key below to enable Email + Password Firebase Auth.
   // Leave blank to register usernames directly in Realtime Database (with a salted SHA-256 recovery PIN).
   const DEFAULT_FIREBASE_API_KEY = '';
