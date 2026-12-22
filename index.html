@@ -14,89 +14,41 @@
   <link rel="apple-touch-icon" href="./icon-192.png" />
   <link rel="stylesheet" href="./styles.css" />
 
-  <!-- TensorFlow.js + MoveNet + FaceAPI (128-D face recognition) -->
+  <!-- TensorFlow.js + MoveNet (no build step required) -->
   <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4/dist/tf.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/pose-detection@2/dist/pose-detection.min.js" defer></script>
-  <script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body>
-  <!-- First-use / Profile Onboarding Overlay -->
+  <!-- First-use / Upgraded Profile Onboarding Overlay -->
   <div id="onboardingScreen" class="onboarding-overlay hidden">
     <div class="onboarding-card">
       <div class="onboarding-steps">
-        <span id="obDot1" class="ob-dot active">1. Account</span>
+        <span id="obDot1" class="ob-dot active">1. Name</span>
         <span id="obDot2" class="ob-dot">2. Face</span>
         <span id="obDot3" class="ob-dot">3. Body &amp; Pose</span>
       </div>
 
-      <!-- Step 1: Firebase Registration / Sign In -->
+      <!-- Step 1: Name -->
       <div id="obStep1" class="ob-step">
-        <h1>Pushup 365</h1>
-        <p id="obStep1Subtitle" class="muted">Create your account on Firebase before scanning your face.</p>
-
-        <div class="auth-tabs" role="tablist">
-          <button id="obTabRegister" class="auth-tab active" type="button" role="tab" aria-selected="true">Register</button>
-          <button id="obTabLogin" class="auth-tab" type="button" role="tab" aria-selected="false">Sign In</button>
-        </div>
-
-        <div id="obAvatarPickerRow" class="ob-avatar-row">
-          <div class="avatar-circle large">
-            <img id="obAvatarPreview" class="avatar-img hidden" alt="Profile picture preview" />
-            <span id="obAvatarPlaceholder" class="avatar-initial">?</span>
-          </div>
-          <div class="ob-avatar-meta">
-            <button id="obPickAvatarBtn" class="btn btn-secondary small" type="button">Add Profile Photo</button>
-            <input id="obAvatarInput" type="file" accept="image/*" hidden />
-            <span class="hint-muted">Optional · you can change it anytime</span>
-          </div>
-        </div>
-
-        <div id="obNameWrap">
-          <label class="label ob-label" for="obNameInput">USERNAME</label>
-          <input id="obNameInput" class="text-input" type="text" maxlength="24" placeholder="Enter your username" autocomplete="username" />
-        </div>
-
-        <div id="obEmailWrap" class="hidden">
-          <label class="label ob-label" for="obEmailInput">EMAIL</label>
-          <input id="obEmailInput" class="text-input" type="email" placeholder="you@example.com" autocomplete="email" />
-        </div>
-
-        <div>
-          <label id="obPassLabel" class="label ob-label" for="obPassInput">RECOVERY PIN (4–8 DIGITS)</label>
-          <input id="obPassInput" class="text-input" type="password" inputmode="numeric" maxlength="64" placeholder="e.g. 4821" autocomplete="new-password" />
-        </div>
-
-        <details id="obFirebaseDetails" class="fb-details">
-          <summary>Firebase connection</summary>
-          <div class="fb-details-body">
-            <label class="label" for="obFbDbUrlInput">DATABASE URL</label>
-            <input id="obFbDbUrlInput" class="text-input mt-6" type="url" placeholder="https://your-project-default-rtdb.firebaseio.com" autocomplete="off" />
-            <label class="label mt-8" for="obFbApiKeyInput">WEB API KEY (OPTIONAL, FOR EMAIL/PASSWORD AUTH)</label>
-            <input id="obFbApiKeyInput" class="text-input mt-6" type="text" placeholder="AIza..." autocomplete="off" />
-            <div class="proof-actions mt-8">
-              <button id="obSaveFbCfgBtn" class="btn btn-secondary small" type="button">Save Firebase Config</button>
-            </div>
-            <p id="obFbCfgStatus" class="hint-muted mt-6"></p>
-          </div>
-        </details>
-
+        <h1>Welcome to Pushup 365</h1>
+        <p class="muted">
+          Set up your name plus a higher-detail local face (with quick head-turn check) and body scan so only you can count your pushups.
+        </p>
+        <label class="label ob-label" for="obNameInput">YOUR NAME</label>
+        <input id="obNameInput" class="text-input" type="text" maxlength="24" placeholder="Enter your name" autocomplete="off" />
         <p id="obStep1Err" class="error-text hidden"></p>
-        <button id="obNextToFaceBtn" class="btn btn-primary full-width" type="button">Register &amp; Continue</button>
-        <button id="obSkipFirebaseBtn" class="btn-link hidden" type="button">Continue offline for now</button>
+        <button id="obNextToFaceBtn" class="btn btn-primary full-width" type="button">Continue to Face Scan</button>
       </div>
 
-      <!-- Step 2: Face Scan (128-D multi-angle enrollment) -->
+      <!-- Step 2: Face Scan (Straight + Head Turn Liveness) -->
       <div id="obStep2" class="ob-step hidden">
-        <div class="step-head-row">
-          <h2>Step 2: Face Scan</h2>
-          <span id="obFaceEngineTag" class="badge">HD AI</span>
-        </div>
+        <h2>Step 2: Face Scan</h2>
         <p id="obFaceInstructions" class="muted">
-          Center your face in good lighting and look straight ahead. Next, turn slightly left or right.
+          Center your face inside the oval in good lighting and look straight ahead. Next, you'll turn slightly left or right.
         </p>
         <div class="scan-stage">
-          <video id="obFaceVideo" playsinline webkit-playsinline muted autoplay class="scan-video mirrored"></video>
+          <video id="obFaceVideo" playsinline muted autoplay class="scan-video mirrored"></video>
           <canvas id="obFaceCanvas" class="scan-canvas"></canvas>
           <div class="face-oval"></div>
           <div id="obFacePill" class="status-pill">Ready</div>
@@ -111,9 +63,9 @@
       <!-- Step 3: Body & Pose Scan -->
       <div id="obStep3" class="ob-step hidden">
         <h2>Step 3: Body &amp; Pose Scan</h2>
-        <p class="muted">Step back so your shoulders, hips, and knees fit clearly in the frame and stay still until finished.</p>
+        <p class="muted">Step back so your shoulders, hips, and knees fit clearly in the frame and stay still until the scan finishes.</p>
         <div class="scan-stage">
-          <video id="obBodyVideo" playsinline webkit-playsinline muted autoplay class="scan-video mirrored"></video>
+          <video id="obBodyVideo" playsinline muted autoplay class="scan-video mirrored"></video>
           <canvas id="obBodyCanvas" class="scan-canvas"></canvas>
           <div id="obBodyPill" class="status-pill">Ready</div>
         </div>
@@ -177,13 +129,9 @@
           <p id="dateLabel" class="muted">Loading…</p>
         </div>
       </div>
-      <button id="userChip" class="user-chip" type="button" title="Profile & photo settings">
-        <span class="avatar-circle chip">
-          <img id="userChipAvatar" class="avatar-img hidden" alt="" />
-          <span id="userChipInitial" class="avatar-initial">U</span>
-        </span>
-        <span id="userChipName" class="user-chip-label">User</span>
-      </button>
+      <div id="userChip" class="user-chip" title="Verified local profile">
+        <span id="userChipName">User</span>
+      </div>
     </header>
 
     <!-- VIEW: COUNTER (Default Home) -->
@@ -235,8 +183,8 @@
           <canvas id="canvas"></canvas>
 
           <div id="cameraOverlayHint" class="camera-hint">
-            <div class="camera-hint-title">Tap <strong>Start Camera</strong></div>
-            <div class="camera-hint-sub">Face check · 3-2-1 · Go</div>
+            Tap <strong>Start Camera</strong> for full-screen mode, quick face check, and a <strong>3-2-1</strong> countdown.<br />
+            Works from the front (no knees needed) or side view. Video saves automatically to <strong>History</strong>.
           </div>
 
           <!-- Translucent Top Counter HUD (Shown in Fullscreen) -->
@@ -251,7 +199,7 @@
                 </div>
               </div>
               <div class="fs-hud-right">
-                <span id="fsHudPhase" class="fs-phase-chip">LOCKED</span>
+                <span id="fsHudPhase" class="fs-phase-chip">UP</span>
                 <span id="statusText" class="status-pill inline-pill">Idle</span>
               </div>
             </div>
@@ -282,12 +230,6 @@
           </div>
         </div>
 
-        <!-- Auto-save videos checkbox directly under the camera screen -->
-        <label class="autosave-row" for="autoSaveVideosCheckbox">
-          <input id="autoSaveVideosCheckbox" type="checkbox" checked />
-          <span class="autosave-text">Auto-save videos to History</span>
-        </label>
-
         <div class="live-readouts">
           <div class="readout">
             <span class="label">CURRENT SET</span>
@@ -299,7 +241,7 @@
           </div>
           <div class="readout">
             <span class="label">PHASE</span>
-            <strong id="livePhase">LOCKED</strong>
+            <strong id="livePhase">UP</strong>
           </div>
         </div>
 
@@ -338,7 +280,7 @@
           Test Mode (Custom Goal)
         </button>
         <p id="testModeDesc" class="hint">
-          Set your own rep count to verify face check, counting, countdown, and auto-stop without changing your 2027 stats.
+          Set your own rep count to verify front-view counting, countdown, translucent blue rep fade, auto-recording, and camera stop without changing your 2027 stats.
         </p>
 
         <div id="testModeControls" class="test-controls hidden">
@@ -371,7 +313,7 @@
           <button id="backFromHistoryBtn" class="btn btn-secondary small" type="button">Back</button>
         </div>
         <div id="historyList" class="history-list">
-          <p class="empty-item">No video proofs saved yet. Complete a camera set with auto-save enabled and it will appear here.</p>
+          <p class="empty-item">No video proofs saved yet. Complete a camera set and it will appear here labeled by day and rep count.</p>
         </div>
         <p class="hint">
           Videos are stored locally on this phone in IndexedDB (not sent to any server). Delete older clips anytime to free up space.
@@ -458,50 +400,33 @@
         <div class="setting-row">
           <div>
             <strong>Sound Effects</strong>
-            <p class="muted small-text">Verification tone, countdown ticks, rep chime, and goal-complete sound.</p>
+            <p class="muted small-text">Play verification tone, countdown ticks, rep chime, and goal-complete sound.</p>
           </div>
           <button id="soundToggleBtn" class="btn btn-secondary small" type="button">Sound: ON</button>
         </div>
 
-        <!-- Profile & Profile Picture -->
+        <!-- Profile -->
         <div class="setting-block">
           <div class="profile-preview-row">
-            <div class="avatar-circle large">
-              <img id="profileThumbImg" class="avatar-img hidden" alt="Profile picture" />
-              <span id="profileInitialFallback" class="avatar-initial">?</span>
-            </div>
+            <img id="profileThumbImg" class="profile-thumb hidden" alt="Saved profile face" />
             <div>
               <strong id="settingsProfileName">Not enrolled</strong>
-              <p id="settingsProfileEmail" class="muted small-text hidden"></p>
               <p id="settingsDeviceId" class="muted small-text"></p>
             </div>
           </div>
-
-          <div class="proof-actions mt-8">
-            <button id="changeAvatarBtn" class="btn btn-primary small" type="button">Change Picture</button>
-            <input id="avatarFileInput" type="file" accept="image/*" hidden />
-            <button id="useFacePhotoBtn" class="btn btn-secondary small" type="button">Use Face Scan</button>
-            <button id="removeAvatarBtn" class="btn btn-secondary small" type="button">Remove</button>
-          </div>
-
-          <div class="proof-actions mt-8">
-            <button id="rescanProfileBtn" class="btn btn-secondary small" type="button">Re-scan Face &amp; Body</button>
-            <button id="signOutBtn" class="btn btn-danger-outline small" type="button">Switch Account</button>
-          </div>
-          <p class="hint">Changing your profile picture does not affect face verification. Switching accounts keeps your local logs and History clips.</p>
+          <button id="rescanProfileBtn" class="btn btn-secondary small mt-8" type="button">Re-scan Name, Face &amp; Body</button>
+          <p class="hint">Re-scanning clears your saved face and body signature on this phone and re-runs onboarding.</p>
         </div>
 
-        <!-- Firebase Configuration -->
+        <!-- Live Server Sync URL -->
         <div class="setting-block">
-          <label class="label" for="dbUrlInput">FIREBASE REALTIME DATABASE URL</label>
+          <label class="label" for="dbUrlInput">SERVER SYNC URL (OPTIONAL FIREBASE RTDB)</label>
           <input id="dbUrlInput" class="text-input mt-6" type="url" placeholder="https://your-project-default-rtdb.firebaseio.com" autocomplete="off" />
-          <label class="label mt-8" for="apiKeyInput">FIREBASE WEB API KEY (OPTIONAL, FOR EMAIL/PASSWORD AUTH)</label>
-          <input id="apiKeyInput" class="text-input mt-6" type="text" placeholder="AIza..." autocomplete="off" />
           <div class="proof-actions mt-8">
-            <button id="saveDbUrlBtn" class="btn btn-primary small" type="button">Save Firebase Config</button>
+            <button id="saveDbUrlBtn" class="btn btn-primary small" type="button">Save URL</button>
             <button id="clearDbUrlBtn" class="btn btn-secondary small" type="button">Clear</button>
           </div>
-          <p class="hint">Use the same Firebase Database URL on every friend's phone for registration, profile photos, and live server leaderboards.</p>
+          <p class="hint">Paste the same free Firebase Realtime Database URL on every friend's phone so 6-character server codes sync live across devices.</p>
         </div>
 
         <!-- Backup & Data -->
