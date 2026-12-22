@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
+  <meta name="theme-color" content="#0b0f17" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Pushup 365" />
+  <title>Pushup 365</title>
+
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
+  <link rel="stylesheet" href="./styles.css" />
+
+  <!-- TensorFlow.js + MoveNet (no build step required) -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4/dist/tf.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/pose-detection@2/dist/pose-detection.min.js" defer></script>
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div>
+        <div class="brand-row">
+          <h1>Pushup 365</h1>
+          <span id="seasonBadge" class="badge">2027</span>
+        </div>
+        <p id="dateLabel" class="muted">Loading date…</p>
+      </div>
+      <div class="topbar-actions">
+        <button id="muteBtn" class="icon-btn" type="button" aria-label="Toggle sound" title="Toggle rep chime">🔊</button>
+        <button id="settingsToggleBtn" class="icon-btn" type="button" aria-label="Settings" title="Calibration & backup">⚙️</button>
+      </div>
+    </header>
+
+    <!-- Daily Progress Card -->
+    <section class="card stats-card">
+      <div class="hero-metrics">
+        <div>
+          <span class="label">TODAY</span>
+          <div class="big-stat"><span id="doneDisplay">0</span> <span class="slash">/</span> <span id="targetDisplay">1</span></div>
+        </div>
+        <div class="right-align">
+          <span class="label">REMAINING</span>
+          <div id="remainingDisplay" class="mid-stat accent">1</div>
+        </div>
+      </div>
+
+      <div class="progress-track">
+        <div id="todayProgressFill" class="progress-fill" style="width: 0%"></div>
+      </div>
+
+      <div class="sub-metrics">
+        <div class="mini-stat">
+          <span class="label">STREAK</span>
+          <strong><span id="streakDisplay">0</span> days</strong>
+        </div>
+        <div class="mini-stat">
+          <span class="label">2027 TOTAL</span>
+          <strong><span id="yearTotalDisplay">0</span> / 66,795</strong>
+        </div>
+        <div class="mini-stat">
+          <span class="label">YEAR %</span>
+          <strong id="yearPctDisplay">0.0%</strong>
+        </div>
+      </div>
+      <div class="progress-track thin">
+        <div id="yearProgressFill" class="progress-fill secondary" style="width: 0%"></div>
+      </div>
+    </section>
+
+    <!-- Settings / Calibration Drawer (hidden by default) -->
+    <section id="settingsPanel" class="card settings-panel hidden">
+      <h2>Calibration &amp; Backup</h2>
+      <div class="slider-row">
+        <label for="downThresholdInput">Down angle (elbow bent): <strong><span id="downThresholdVal">95</span>°</strong></label>
+        <input id="downThresholdInput" type="range" min="65" max="125" value="95" />
+      </div>
+      <div class="slider-row">
+        <label for="upThresholdInput">Up angle (arm locked): <strong><span id="upThresholdVal">155</span>°</strong></label>
+        <input id="upThresholdInput" type="range" min="135" max="175" value="155" />
+      </div>
+      <div class="slider-row">
+        <label for="minConfInput">Joint confidence filter: <strong><span id="minConfVal">0.35</span></strong></label>
+        <input id="minConfInput" type="range" min="0.15" max="0.70" step="0.05" value="0.35" />
+      </div>
+      <div class="slider-row">
+        <label for="holdFramesInput">Hold frames (anti-jitter): <strong><span id="holdFramesVal">2</span></strong></label>
+        <input id="holdFramesInput" type="range" min="1" max="5" value="2" />
+      </div>
+
+      <div class="backup-actions">
+        <button id="exportBtn" class="btn btn-secondary" type="button">Export JSON</button>
+        <label class="btn btn-secondary file-label">
+          Import JSON
+          <input id="importFileInput" type="file" accept="application/json,.json" hidden />
+        </label>
+        <button id="clearTodayBtn" class="btn btn-danger-outline" type="button">Clear Today</button>
+      </div>
+      <p class="hint">
+        Save an export once a month as backup. iOS Home Screen apps store data separately from regular Safari tabs.
+      </p>
+    </section>
+
+    <!-- Camera Counter Section -->
+    <section class="card camera-card">
+      <div class="stage">
+        <video id="video" playsinline muted autoplay class="hidden-video"></video>
+        <canvas id="canvas"></canvas>
+        <div id="cameraOverlayHint" class="camera-hint">
+          Prop your phone 1–2 m away at a side/diagonal angle with good lighting.<br />
+          Tap <strong>Start Camera</strong> to begin.
+        </div>
+        <div id="statusText" class="status-pill">Idle</div>
+      </div>
+
+      <div class="live-readouts">
+        <div class="readout">
+          <span class="label">CURRENT SET</span>
+          <strong id="liveSetReps" class="accent">0</strong>
+        </div>
+        <div class="readout">
+          <span class="label">ELBOW</span>
+          <strong><span id="liveAngle">--</span>°</strong>
+        </div>
+        <div class="readout">
+          <span class="label">PHASE</span>
+          <strong id="livePhase">UP</strong>
+        </div>
+        <div class="readout">
+          <span class="label">ARM</span>
+          <strong id="armBadge">--</strong>
+        </div>
+      </div>
+
+      <div class="btn-grid">
+        <button id="startCamBtn" class="btn btn-primary" type="button">Start Camera</button>
+        <button id="flipCamBtn" class="btn btn-secondary" type="button">Flip Cam</button>
+        <button id="recordBtn" class="btn btn-secondary" type="button" disabled>Record Proof</button>
+        <button id="saveSetBtn" class="btn btn-success" type="button">Save Set</button>
+        <button id="resetSetBtn" class="btn btn-secondary" type="button">Reset Set</button>
+        <button id="proofCardBtn" class="btn btn-secondary" type="button">Proof Card</button>
+      </div>
+
+      <div id="proofResultArea" class="proof-result hidden"></div>
+    </section>
+
+    <!-- Manual Set + History -->
+    <section class="card">
+      <div class="manual-header">
+        <h2>Today's Sets</h2>
+        <div class="manual-entry">
+          <input id="manualRepsInput" type="number" inputmode="numeric" min="1" max="500" placeholder="Reps" />
+          <button id="addManualBtn" class="btn btn-secondary small" type="button">+ Manual</button>
+        </div>
+      </div>
+      <ul id="todaySetsList" class="sets-list">
+        <li class="empty-item">No sets logged yet today.</li>
+      </ul>
+    </section>
+  </div>
+</body>
+</html>
