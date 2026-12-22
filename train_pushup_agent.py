@@ -764,118 +764,34 @@ def run_agent_sim(xy, sc, ts, mu, sd, params):
 
 
 def main():
-    t0 = time.time()
-    rng = np.random.default_rng(SEED)
+   def save_model(out_path, mu, sd, params, best_score, cycle, ep):
+    def fmt_arr(a):
+        return np.round(a.astype(np.float64), 5).tolist()
 
-    # Generate sequences and split train/val BY SEQUENCE (no frame leakage!)
-    seqs_X, seqs_ph, seqs_pu = [], [], []
-    for _ in range(N_POS):
-        xy, sc, ts, ph, pu = gen_pushup_seq(rng)
-        seqs_X.append(extract_seq_features(xy, sc, ts))
-        seqs_ph.append(ph)
-        seqs_pu.append(pu)
-    for _ in range(N_NEG):
-        xy, sc, ts, ph, pu = gen_negative_seq(rng)
-        seqs_X.append(extract_seq_features(xy, sc, ts))
-        seqs_ph.append(ph)
-        seqs_pu.append(pu)
+    W1_b, b1_b, W2_b, b2_b, W3_b, b3_b, W4_b, b4_b = params
+    model = {
+        "version": 1,
+        "feat_dim": FEAT_DIM,
+        "win_sec": WIN_SEC,
+        "vel_dt": VEL_DT,
+        "arch": [FEAT_DIM, 96, 64, 32, 2],
+        "meta": {"best_score": round(float(best_score), 6), "cycle": cycle, "epoch": ep},
+        "mu": fmt_arr(mu),
+        "sd": fmt_arr(sd),
+        "layers": [
+            {"W": fmt_arr(W1_b), "b": fmt_arr(b1_b)},
+            {"W": fmt_arr(W2_b), "b": fmt_arr(b2_b)},
+            {"W": fmt_arr(W3_b), "b": fmt_arr(b3_b)},
+            {"W": fmt_arr(W4_b), "b": fmt_arr(b4_b)},
+        ],
+    }
+    tmp_path = out_path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(model, f, separators=(",", ":"))
+    os.replace(tmp_path, out_path)  # atomic write so file is never corrupted
 
-    n_seq = len(seqs_X)
-    seq_perm = rng.permutation(n_seq)
-    n_val_seq = max(1, n_seq // 10)
-    val_ids = seq_perm[:n_val_seq]
-    tr_ids = seq_perm[n_val_seq:]
 
-    X_tr = np.concatenate([seqs_X[i] for i in tr_ids], axis=0).astype(np.float32)
-    yp_tr = np.concatenate([seqs_ph[i] for i in tr_ids], axis=0).astype(np.float32)
-    ypu_tr = np.concatenate([seqs_pu[i] for i in tr_ids], axis=0).astype(np.float32)
-
-    X_va = np.concatenate([seqs_X[i] for i in val_ids], axis=0).astype(np.float32)
-    yp_va = np.concatenate([seqs_ph[i] for i in val_ids], axis=0).astype(np.float32)
-    ypu_va = np.concatenate([seqs_pu[i] for i in val_ids], axis=0).astype(np.float32)
-
-    print(f"Generated {X_tr.shape[0] + X_va.shape[0]:,} frames "
-          f"({N_POS} pushup seqs + {N_NEG} neg seqs) in {time.time() - t0:.1f}s "
-          f"| pos_ratio={ypu_tr.mean():.3f}")
-
-    mu = X_tr.mean(axis=0)
-    sd = np.maximum(X_tr.std(axis=0), 1e-3)
-    X_tr_n = np.clip((X_tr - mu) / sd, -8.0, 8.0)
-    X_va_n = np.clip((X_va - mu) / sd, -8.0, 8.0)
-
-    def init_l(fi, fo):
-        return (rng.normal(0.0, math.sqrt(2.0 / fi), (fi, fo)).astype(np.float32),
-                np.zeros(fo, dtype=np.float32))
-
-    W1, b1 = init_l(FEAT_DIM, 96)
-    W2, b2 = init_l(96, 64)
-    W3, b3 = init_l(64, 32)
-    W4, b4 = init_l(32, 2)
-    params = [W1, b1, W2, b2, W3, b3, W4, b4]
-    m = [np.zeros_like(p) for p in params]
-    v = [np.zeros_like(p) for p in params]
-
-    best_score = 1e9
-    best_params = [p.copy() for p in params]
-    step = 0
-    n_tr = X_tr_n.shape[0]
-    t_tr = time.time()
-
-    for ep in range(1, EPOCHS + 1):
-        order = rng.permutation(n_tr)
-        lr_ep = LR * (0.5 * (1.0 + math.cos(math.pi * (ep - 1) / EPOCHS))) + 1.5e-4
-        for s in range(0, n_tr, BATCH_SIZE):
-            bi = order[s:s + BATCH_SIZE]
-            Xb = X_tr_n[bi]
-            tp = yp_tr[bi]
-            tu = ypu_tr[bi]
-            nb = float(len(bi))
-
-            z1, a1, z2, a2, z3, a3, out = forward_mlp(Xb, params)
-            pp, pu = out[:, 0], out[:, 1]
-
-            # Strong penalty on false positives (waving/curls/bowing -> pushup)
-            fp_weight = np.where(tu < 0.5, 1.60, 1.0).astype(np.float32)
-            d_pu = (pu - tu) * fp_weight / nb
-            ph_weight = np.where(tu > 0.5, 1.50, 0.55).astype(np.float32)
-            d_ph = 2.0 * (pp - tp) * pp * (1.0 - pp) * ph_weight / nb
-            dz4 = np.stack([d_ph, d_pu], axis=1)
-
-            gW4 = a3.T @ dz4; gb4 = dz4.sum(axis=0)
-            dz3 = (dz4 @ params[6].T) * (z3 > 0); gW3 = a2.T @ dz3; gb3 = dz3.sum(axis=0)
-            dz2 = (dz3 @ params[4].T) * (z2 > 0); gW2 = a1.T @ dz2; gb2 = dz2.sum(axis=0)
-            dz1 = (dz2 @ params[2].T) * (z1 > 0); gW1 = Xb.T @ dz1; gb1 = dz1.sum(axis=0)
-
-            grads = [
-                gW1 + 1e-4 * params[0], gb1,
-                gW2 + 1e-4 * params[2], gb2,
-                gW3 + 1e-4 * params[4], gb3,
-                gW4 + 1e-4 * params[6], gb4,
-            ]
-            step += 1
-            b1c = 1.0 - 0.9 ** step
-            b2c = 1.0 - 0.999 ** step
-            for idx_p in range(8):
-                m[idx_p] = 0.9 * m[idx_p] + 0.1 * grads[idx_p]
-                v[idx_p] = 0.999 * v[idx_p] + 0.001 * (grads[idx_p] * grads[idx_p])
-                params[idx_p] -= lr_ep * (m[idx_p] / b1c) / (np.sqrt(v[idx_p] / b2c) + 1e-8)
-
-        ov = forward_mlp(X_va_n, params)[-1]
-        pm = ypu_va > 0.5
-        nm = ~pm
-        fpr = float((ov[nm, 1] >= 0.5).mean()) if nm.any() else 0.0
-        fnr = float((ov[pm, 1] < 0.5).mean()) if pm.any() else 0.0
-        ph_mae = float(np.abs(ov[pm, 0] - yp_va[pm]).mean()) if pm.any() else 0.0
-        score = fpr * 3.0 + fnr * 1.5 + ph_mae
-        if score < best_score:
-            best_score = score
-            best_params = [p.copy() for p in params]
-        if ep in (1, 5, 10, 15, 20, EPOCHS):
-            acc = float(((ov[:, 1] >= 0.5) == pm).mean())
-            print(f"ep {ep:2d}/{EPOCHS}: acc={acc:.4f} | FPR={fpr:.4f} | FNR={fnr:.4f} | phMAE={ph_mae:.4f}")
-
-    print(f"Training done in {time.time() - t_tr:.1f}s | best_score={best_score:.4f}")
-    # End-to-end agent simulation check across key styles & hard negatives
+def run_eval_sim(rng, mu, sd, best_params):
     print("\n--- End-to-End Agent Sim Check ---")
     pos_tests = [
         ("regular/front", 'regular', 'front', False),
@@ -917,32 +833,141 @@ def main():
         print(f"  [NEG] {kind:22s}: false_rep_seqs={fps:2d}/10 | mean_pu={np.mean(pu_list):.3f}")
     print(f"Total hard-negative sequences with >=1 false rep: {total_fp}/{len(neg_tests) * 10}")
 
-    # Export best model weights & normalization stats to JSON for pushup-agent.js
-    def fmt_arr(a):
-        return np.round(a.astype(np.float64), 5).tolist()
 
-    W1_b, b1_b, W2_b, b2_b, W3_b, b3_b, W4_b, b4_b = best_params
-    model = {
-        "version": 1,
-        "feat_dim": FEAT_DIM,
-        "win_sec": WIN_SEC,
-        "vel_dt": VEL_DT,
-        "arch": [FEAT_DIM, 96, 64, 32, 2],
-        "mu": fmt_arr(mu),
-        "sd": fmt_arr(sd),
-        "layers": [
-            {"W": fmt_arr(W1_b), "b": fmt_arr(b1_b)},
-            {"W": fmt_arr(W2_b), "b": fmt_arr(b2_b)},
-            {"W": fmt_arr(W3_b), "b": fmt_arr(b3_b)},
-            {"W": fmt_arr(W4_b), "b": fmt_arr(b4_b)},
-        ],
-    }
-
+def main():
+    t0 = time.time()
+    rng = np.random.default_rng(SEED)
     out_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pushup-agent-model.json")
-    with open(out_path, "w", encoding="utf-8") as f:
-        json.dump(model, f, separators=(",", ":"))
-    size_kb = os.path.getsize(out_path) / 1024.0
-    print(f"\nSaved model to {out_path} ({size_kb:.1f} KB) | total_time={time.time() - t0:.1f}s")
+
+    def build_dataset(n_pos, n_neg):
+        seqs_X, seqs_ph, seqs_pu = [], [], []
+        for _ in range(n_pos):
+            xy, sc, ts, ph, pu = gen_pushup_seq(rng)
+            seqs_X.append(extract_seq_features(xy, sc, ts))
+            seqs_ph.append(ph)
+            seqs_pu.append(pu)
+        for _ in range(n_neg):
+            xy, sc, ts, ph, pu = gen_negative_seq(rng)
+            seqs_X.append(extract_seq_features(xy, sc, ts))
+            seqs_ph.append(ph)
+            seqs_pu.append(pu)
+        return (
+            np.concatenate(seqs_X, axis=0).astype(np.float32),
+            np.concatenate(seqs_ph, axis=0).astype(np.float32),
+            np.concatenate(seqs_pu, axis=0).astype(np.float32),
+        )
+
+    # Fixed validation set so best_score is always comparable across cycles
+    X_va, yp_va, ypu_va = build_dataset(max(1, N_POS // 10), max(1, N_NEG // 10))
+    # Initial training set
+    X_tr, yp_tr, ypu_tr = build_dataset(N_POS, N_NEG)
+
+    print(f"Initial dataset: {X_tr.shape[0] + X_va.shape[0]:,} frames "
+          f"in {time.time() - t0:.1f}s | pos_ratio={ypu_tr.mean():.3f}")
+
+    mu = X_tr.mean(axis=0)
+    sd = np.maximum(X_tr.std(axis=0), 1e-3)
+    X_tr_n = np.clip((X_tr - mu) / sd, -8.0, 8.0)
+    X_va_n = np.clip((X_va - mu) / sd, -8.0, 8.0)
+
+    def init_l(fi, fo):
+        return (rng.normal(0.0, math.sqrt(2.0 / fi), (fi, fo)).astype(np.float32),
+                np.zeros(fo, dtype=np.float32))
+
+    W1, b1 = init_l(FEAT_DIM, 96)
+    W2, b2 = init_l(96, 64)
+    W3, b3 = init_l(64, 32)
+    W4, b4 = init_l(32, 2)
+    params = [W1, b1, W2, b2, W3, b3, W4, b4]
+    m = [np.zeros_like(p) for p in params]
+    v = [np.zeros_like(p) for p in params]
+
+    best_score = 1e9
+    best_params = [p.copy() for p in params]
+    step = 0
+    cycle = 0
+    global_ep = 0
+
+    print(f"Starting continuous training (press Ctrl+C to stop). Saving best to {out_path}")
+
+    try:
+        while True:
+            cycle += 1
+            n_tr = X_tr_n.shape[0]
+            # Decay peak LR gently across cycles for finer convergence
+            cycle_lr = max(5e-4, LR * (0.92 ** (cycle - 1)))
+
+            for ep in range(1, EPOCHS + 1):
+                global_ep += 1
+                order = rng.permutation(n_tr)
+                lr_ep = cycle_lr * (0.5 * (1.0 + math.cos(math.pi * (ep - 1) / EPOCHS))) + 1.5e-4
+
+                for s in range(0, n_tr, BATCH_SIZE):
+                    bi = order[s:s + BATCH_SIZE]
+                    Xb = X_tr_n[bi]
+                    tp = yp_tr[bi]
+                    tu = ypu_tr[bi]
+                    nb = float(len(bi))
+
+                    z1, a1, z2, a2, z3, a3, out = forward_mlp(Xb, params)
+                    pp, pu = out[:, 0], out[:, 1]
+
+                    # Strong penalty on false positives (waving/curls/bowing -> pushup)
+                    fp_weight = np.where(tu < 0.5, 1.60, 1.0).astype(np.float32)
+                    d_pu = (pu - tu) * fp_weight / nb
+                    ph_weight = np.where(tu > 0.5, 1.50, 0.55).astype(np.float32)
+                    d_ph = 2.0 * (pp - tp) * pp * (1.0 - pp) * ph_weight / nb
+                    dz4 = np.stack([d_ph, d_pu], axis=1)
+
+                    gW4 = a3.T @ dz4; gb4 = dz4.sum(axis=0)
+                    dz3 = (dz4 @ params[6].T) * (z3 > 0); gW3 = a2.T @ dz3; gb3 = dz3.sum(axis=0)
+                    dz2 = (dz3 @ params[4].T) * (z2 > 0); gW2 = a1.T @ dz2; gb2 = dz2.sum(axis=0)
+                    dz1 = (dz2 @ params[2].T) * (z1 > 0); gW1 = Xb.T @ dz1; gb1 = dz1.sum(axis=0)
+
+                    grads = [
+                        gW1 + 1e-4 * params[0], gb1,
+                        gW2 + 1e-4 * params[2], gb2,
+                        gW3 + 1e-4 * params[4], gb3,
+                        gW4 + 1e-4 * params[6], gb4,
+                    ]
+                    step += 1
+                    b1c = 1.0 - 0.9 ** step
+                    b2c = 1.0 - 0.999 ** step
+                    for idx_p in range(8):
+                        m[idx_p] = 0.9 * m[idx_p] + 0.1 * grads[idx_p]
+                        v[idx_p] = 0.999 * v[idx_p] + 0.001 * (grads[idx_p] * grads[idx_p])
+                        params[idx_p] -= lr_ep * (m[idx_p] / b1c) / (np.sqrt(v[idx_p] / b2c) + 1e-8)
+
+                ov = forward_mlp(X_va_n, params)[-1]
+                pm = ypu_va > 0.5
+                nm = ~pm
+                fpr = float((ov[nm, 1] >= 0.5).mean()) if nm.any() else 0.0
+                fnr = float((ov[pm, 1] < 0.5).mean()) if pm.any() else 0.0
+                ph_mae = float(np.abs(ov[pm, 0] - yp_va[pm]).mean()) if pm.any() else 0.0
+                score = fpr * 3.0 + fnr * 1.5 + ph_mae
+
+                if score < best_score:
+                    best_score = score
+                    best_params = [p.copy() for p in params]
+                    save_model(out_path, mu, sd, best_params, best_score, cycle, ep)
+                    print(f"[NEW BEST] c{cycle} ep{ep:2d} (tot {global_ep}): "
+                          f"score={score:.4f} | FPR={fpr:.4f} | FNR={fnr:.4f} | phMAE={ph_mae:.4f}")
+                elif ep in (1, 10, 20, EPOCHS):
+                    acc = float(((ov[:, 1] >= 0.5) == pm).mean())
+                    print(f"           c{cycle} ep{ep:2d} (tot {global_ep}): "
+                          f"acc={acc:.4f} | score={score:.4f} | FPR={fpr:.4f} | FNR={fnr:.4f} | phMAE={ph_mae:.4f}")
+
+            # Generate fresh synthetic sequences before the next cycle so it keeps improving
+            print(f"--- Cycle {cycle} done ({time.time() - t0:.1f}s). Generating fresh data... ---")
+            X_tr, yp_tr, ypu_tr = build_dataset(N_POS, N_NEG)
+            X_tr_n = np.clip((X_tr - mu) / sd, -8.0, 8.0)
+
+    except KeyboardInterrupt:
+        print(f"\nStopped by user at cycle {cycle}, epoch {global_ep}. Best score: {best_score:.4f}")
+        run_eval_sim(rng, mu, sd, best_params)
+        if os.path.exists(out_path):
+            size_kb = os.path.getsize(out_path) / 1024.0
+            print(f"\nSaved best model to {out_path} ({size_kb:.1f} KB) | total_time={time.time() - t0:.1f}s")
 
 
 if __name__ == "__main__":
