@@ -3,7 +3,7 @@
 
   // Optional: paste your free Firebase Realtime Database URL here once so every phone
   // syncs automatically without typing it in Settings (example: "https://my-app-default-rtdb.firebaseio.com")
-  const DEFAULT_SERVER_DB_URL = '';
+  const DEFAULT_SERVER_DB_URL = 'https://pushupapp-cc926-default-rtdb.europe-west1.firebasedatabase.app/';
 
   // ---- Config & Constants ----
   const CHALLENGE_YEAR = 2027;
