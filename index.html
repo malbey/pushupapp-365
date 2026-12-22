@@ -20,158 +20,384 @@
   <script src="./app.js" defer></script>
 </head>
 <body>
-  <div class="app-shell">
-    <!-- Top Header -->
-    <header class="topbar">
-      <div>
-        <div class="brand-row">
-          <h1>Pushup 365</h1>
-          <span id="seasonBadge" class="badge">2027</span>
-        </div>
-        <p id="dateLabel" class="muted">Loading date…</p>
+  <!-- First-use Onboarding Overlay -->
+  <div id="onboardingScreen" class="onboarding-overlay hidden">
+    <div class="onboarding-card">
+      <div class="onboarding-steps">
+        <span id="obDot1" class="ob-dot active">1. Name</span>
+        <span id="obDot2" class="ob-dot">2. Face</span>
+        <span id="obDot3" class="ob-dot">3. Body &amp; Pose</span>
       </div>
-      <div class="topbar-actions">
-        <button id="muteBtn" class="icon-btn" type="button" aria-label="Toggle sound" title="Toggle rep chime">🔊</button>
-        <button id="settingsToggleBtn" class="icon-btn" type="button" aria-label="Backup settings" title="Backup & data">⚙️</button>
+
+      <!-- Step 1: Name -->
+      <div id="obStep1" class="ob-step">
+        <h1>Welcome to Pushup 365</h1>
+        <p class="muted">
+          Before starting, we'll save your name plus a local face, body, and pose scan on this device so only you can count your pushups.
+        </p>
+        <label class="label ob-label" for="obNameInput">YOUR NAME</label>
+        <input id="obNameInput" class="text-input" type="text" maxlength="24" placeholder="Enter your name" autocomplete="off" />
+        <p id="obStep1Err" class="error-text hidden"></p>
+        <button id="obNextToFaceBtn" class="btn btn-primary full-width" type="button">Continue to Face Scan</button>
+      </div>
+
+      <!-- Step 2: Face Scan -->
+      <div id="obStep2" class="ob-step hidden">
+        <h2>Step 2: Face Scan</h2>
+        <p class="muted">Center your face inside the oval in good light and look straight at the camera.</p>
+        <div class="scan-stage">
+          <video id="obFaceVideo" playsinline muted autoplay class="scan-video mirrored"></video>
+          <canvas id="obFaceCanvas" class="scan-canvas"></canvas>
+          <div class="face-oval"></div>
+          <div id="obFacePill" class="status-pill">Ready</div>
+        </div>
+        <div class="ob-btn-row">
+          <button id="obBackToNameBtn" class="btn btn-secondary" type="button">Back</button>
+          <button id="obStartFaceScanBtn" class="btn btn-primary" type="button">Start Face Scan</button>
+        </div>
+        <p id="obFaceHint" class="hint center-text">Tap Start Face Scan to open the camera.</p>
+      </div>
+
+      <!-- Step 3: Body & Pose Scan -->
+      <div id="obStep3" class="ob-step hidden">
+        <h2>Step 3: Body &amp; Pose Scan</h2>
+        <p class="muted">Step back so your shoulders, hips, and knees fit clearly in the frame (ankles optional).</p>
+        <div class="scan-stage">
+          <video id="obBodyVideo" playsinline muted autoplay class="scan-video mirrored"></video>
+          <canvas id="obBodyCanvas" class="scan-canvas"></canvas>
+          <div id="obBodyPill" class="status-pill">Ready</div>
+        </div>
+        <div class="ob-btn-row">
+          <button id="obBackToFaceBtn" class="btn btn-secondary" type="button">Back</button>
+          <button id="obStartBodyScanBtn" class="btn btn-primary" type="button">Start Body Scan</button>
+        </div>
+        <p id="obBodyHint" class="hint center-text">Hold still for a second once your skeleton turns green.</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- History Video Playback Modal -->
+  <div id="videoModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <strong id="videoModalTitle">Proof Video</strong>
+        <button id="closeVideoModalBtn" class="icon-btn small-icon" type="button" aria-label="Close">✕</button>
+      </div>
+      <video id="modalVideoPlayer" class="modal-video" controls playsinline webkit-playsinline></video>
+      <div class="modal-footer">
+        <span id="videoModalMeta" class="muted"></span>
+        <div id="videoModalActions" class="proof-actions"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main App Shell -->
+  <div id="appShell" class="app-shell">
+    <!-- Top Header with Left-Side Dropdown Menu -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="menu-anchor">
+          <button id="menuToggleBtn" class="icon-btn" type="button" aria-label="Open menu" aria-expanded="false">☰</button>
+          <nav id="dropdownMenu" class="dropdown-menu hidden" aria-label="Main navigation">
+            <button class="menu-item active" type="button" data-view="counter">
+              <span>Counter</span>
+            </button>
+            <button class="menu-item" type="button" data-view="history">
+              <span>History</span>
+              <span id="menuHistoryBadge" class="menu-badge">0</span>
+            </button>
+            <button class="menu-item" type="button" data-view="join">
+              <span>Join via Code</span>
+            </button>
+            <button id="menuFriendsBtn" class="menu-item" type="button" data-view="friends">
+              <span>Friends</span>
+              <span id="menuFriendsBadge" class="menu-badge hidden"></span>
+            </button>
+            <div class="menu-divider"></div>
+            <button class="menu-item" type="button" data-view="settings">
+              <span>Settings</span>
+            </button>
+          </nav>
+        </div>
+        <div>
+          <div class="brand-row">
+            <h1>Pushup 365</h1>
+            <span id="seasonBadge" class="badge">2027</span>
+          </div>
+          <p id="dateLabel" class="muted">Loading…</p>
+        </div>
+      </div>
+      <div id="userChip" class="user-chip" title="Verified local profile">
+        <span id="userChipName">User</span>
       </div>
     </header>
 
-    <!-- Daily / Test Progress Card -->
-    <section id="statsCard" class="card stats-card">
-      <div class="hero-metrics">
-        <div>
-          <span id="statsGoalLabel" class="label">TODAY</span>
-          <div class="big-stat"><span id="doneDisplay">0</span> <span class="slash">/</span> <span id="targetDisplay">1</span></div>
-        </div>
-        <div class="right-align">
-          <span class="label">REMAINING</span>
-          <div id="remainingDisplay" class="mid-stat accent">1</div>
-        </div>
-      </div>
-
-      <div class="progress-track">
-        <div id="todayProgressFill" class="progress-fill" style="width: 0%"></div>
-      </div>
-
-      <p id="testModeNote" class="test-note hidden">
-        Test reps do not affect your real streak or 2027 total.
-      </p>
-
-      <div id="subMetricsRow" class="sub-metrics">
-        <div class="mini-stat">
-          <span class="label">STREAK</span>
-          <strong><span id="streakDisplay">0</span> days</strong>
-        </div>
-        <div class="mini-stat">
-          <span class="label">2027 TOTAL</span>
-          <strong><span id="yearTotalDisplay">0</span> / 66,795</strong>
-        </div>
-        <div class="mini-stat">
-          <span class="label">YEAR %</span>
-          <strong id="yearPctDisplay">0.0%</strong>
-        </div>
-      </div>
-      <div id="yearProgressTrack" class="progress-track thin">
-        <div id="yearProgressFill" class="progress-fill secondary" style="width: 0%"></div>
-      </div>
-    </section>
-
-    <!-- Backup & Data Drawer (hidden by default) -->
-    <section id="settingsPanel" class="card settings-panel hidden">
-      <h2>Backup &amp; Data</h2>
-      <div class="backup-actions">
-        <button id="exportBtn" class="btn btn-secondary" type="button">Export JSON</button>
-        <label class="btn btn-secondary file-label">
-          Import JSON
-          <input id="importFileInput" type="file" accept="application/json,.json" hidden />
-        </label>
-        <button id="clearTodayBtn" class="btn btn-danger-outline" type="button">Clear Today</button>
-      </div>
-      <p class="hint">
-        Save an export once a month as backup. iOS Home Screen apps store data separately from regular Safari tabs.
-      </p>
-    </section>
-
-    <!-- Camera Counter Section -->
-    <section class="card camera-card">
-      <div class="stage">
-        <video id="video" playsinline muted autoplay class="hidden-video"></video>
-        <canvas id="canvas"></canvas>
-        <div id="cameraOverlayHint" class="camera-hint">
-          Prop your phone 1–2 m away at a side/diagonal angle with good lighting.<br />
-          Tap <strong>Start Camera</strong> to begin.
-        </div>
-        <div id="statusText" class="status-pill">Idle</div>
-      </div>
-
-      <div class="live-readouts">
-        <div class="readout">
-          <span class="label">CURRENT SET</span>
-          <strong id="liveSetReps" class="accent">0</strong>
-        </div>
-        <div class="readout">
-          <span class="label">LEFT TO GOAL</span>
-          <strong id="liveLeft">1</strong>
-        </div>
-        <div class="readout">
-          <span class="label">PHASE</span>
-          <strong id="livePhase">UP</strong>
-        </div>
-      </div>
-
-      <div class="btn-grid">
-        <button id="startCamBtn" class="btn btn-primary" type="button">Start Camera</button>
-        <button id="flipCamBtn" class="btn btn-secondary" type="button">Flip Cam</button>
-        <button id="recordBtn" class="btn btn-secondary" type="button" disabled>Record Proof</button>
-        <button id="saveSetBtn" class="btn btn-success" type="button">Save Set</button>
-        <button id="resetSetBtn" class="btn btn-secondary" type="button">Reset Set</button>
-        <button id="proofCardBtn" class="btn btn-secondary" type="button">Proof Card</button>
-      </div>
-
-      <div id="noticeBanner" class="notice-banner hidden"></div>
-      <div id="proofResultArea" class="proof-result hidden"></div>
-    </section>
-
-    <!-- Manual Set + History -->
-    <section id="setsCard" class="card">
-      <div class="manual-header">
-        <div>
-          <h2 id="setsCardTitle">Today's Sets</h2>
-          <p id="setsCardSubtitle" class="hint-inline hidden">Real logs — untouched by Test Mode</p>
-        </div>
-        <div id="manualEntryWrap" class="manual-entry">
-          <input id="manualRepsInput" type="number" inputmode="numeric" min="1" max="1000" step="1" placeholder="Reps" />
-          <button id="addManualBtn" class="btn btn-secondary small" type="button">+ Manual</button>
-        </div>
-      </div>
-      <ul id="todaySetsList" class="sets-list">
-        <li class="empty-item">No sets logged yet today.</li>
-      </ul>
-    </section>
-
-    <!-- Bottom Test Mode Switcher -->
-    <section id="testModeSection" class="card test-mode-card">
-      <button id="testModeToggleBtn" class="btn btn-test-toggle" type="button">
-        Test Mode (Custom Goal)
-      </button>
-      <p id="testModeDesc" class="hint">
-        Set your own rep count to verify rep counting and automatic camera stop without touching your 2027 stats.
-      </p>
-
-      <div id="testModeControls" class="test-controls hidden">
-        <div class="test-input-row">
-          <label for="testTargetInput" class="label">TEST TARGET REPS</label>
-          <div class="test-input-group">
-            <input id="testTargetInput" type="number" inputmode="numeric" min="1" max="500" step="1" value="3" />
-            <button id="applyTestTargetBtn" class="btn btn-warning small" type="button">Set Target</button>
-            <button id="resetTestBtn" class="btn btn-secondary small" type="button">Reset Test</button>
+    <!-- VIEW: COUNTER (Default Home) -->
+    <main id="viewCounter" class="view-section">
+      <!-- Daily / Test Progress Card -->
+      <section id="statsCard" class="card stats-card">
+        <div class="hero-metrics">
+          <div>
+            <span id="statsGoalLabel" class="label">TODAY</span>
+            <div class="big-stat"><span id="doneDisplay">0</span> <span class="slash">/</span> <span id="targetDisplay">1</span></div>
+          </div>
+          <div class="right-align">
+            <span class="label">REMAINING</span>
+            <div id="remainingDisplay" class="mid-stat accent">1</div>
           </div>
         </div>
-        <div class="quick-targets">
-          <button class="btn btn-secondary small quick-target-btn" type="button" data-target="1">1 rep</button>
-          <button class="btn btn-secondary small quick-target-btn" type="button" data-target="3">3 reps</button>
-          <button class="btn btn-secondary small quick-target-btn" type="button" data-target="5">5 reps</button>
-          <button class="btn btn-secondary small quick-target-btn" type="button" data-target="10">10 reps</button>
+
+        <div class="progress-track">
+          <div id="todayProgressFill" class="progress-fill" style="width: 0%"></div>
+        </div>
+
+        <p id="testModeNote" class="test-note hidden">
+          Test reps do not affect your real streak, 2027 total, or Friends server.
+        </p>
+
+        <div id="subMetricsRow" class="sub-metrics">
+          <div class="mini-stat">
+            <span class="label">STREAK</span>
+            <strong><span id="streakDisplay">0</span> days</strong>
+          </div>
+          <div class="mini-stat">
+            <span class="label">2027 TOTAL</span>
+            <strong><span id="yearTotalDisplay">0</span> / 66,795</strong>
+          </div>
+          <div class="mini-stat">
+            <span class="label">YEAR %</span>
+            <strong id="yearPctDisplay">0.0%</strong>
+          </div>
+        </div>
+        <div id="yearProgressTrack" class="progress-track thin">
+          <div id="yearProgressFill" class="progress-fill secondary" style="width: 0%"></div>
+        </div>
+      </section>
+
+      <!-- Camera Counter Section (Auto-Records Once Verified) -->
+      <section class="card camera-card">
+        <div class="stage">
+          <video id="video" playsinline muted autoplay class="hidden-video"></video>
+          <canvas id="canvas"></canvas>
+          <div id="cameraOverlayHint" class="camera-hint">
+            Tap <strong>Start Camera</strong> to run a quick face check, then move into pushup position (full body in view).<br />
+            Video proof records automatically and saves to <strong>History</strong>.
+          </div>
+          <div id="statusText" class="status-pill">Idle</div>
+          <div id="postureBanner" class="posture-banner hidden"></div>
+        </div>
+
+        <div class="live-readouts">
+          <div class="readout">
+            <span class="label">CURRENT SET</span>
+            <strong id="liveSetReps" class="accent">0</strong>
+          </div>
+          <div class="readout">
+            <span class="label">LEFT TO GOAL</span>
+            <strong id="liveLeft">1</strong>
+          </div>
+          <div class="readout">
+            <span class="label">PHASE</span>
+            <strong id="livePhase">UP</strong>
+          </div>
+        </div>
+
+        <div class="btn-grid four-btns">
+          <button id="startCamBtn" class="btn btn-primary" type="button">Start Camera</button>
+          <button id="flipCamBtn" class="btn btn-secondary" type="button">Flip Cam</button>
+          <button id="saveSetBtn" class="btn btn-success" type="button">Save Set</button>
+          <button id="resetSetBtn" class="btn btn-secondary" type="button">Reset Set</button>
+        </div>
+        <button id="proofCardBtn" class="btn btn-secondary full-width mt-8" type="button">Generate Proof Card (PNG)</button>
+
+        <div id="noticeBanner" class="notice-banner hidden"></div>
+        <div id="proofResultArea" class="proof-result hidden"></div>
+      </section>
+
+      <!-- Manual Set + Today's Sets -->
+      <section id="setsCard" class="card">
+        <div class="manual-header">
+          <div>
+            <h2 id="setsCardTitle">Today's Sets</h2>
+            <p id="setsCardSubtitle" class="hint-inline hidden">Real logs — untouched by Test Mode</p>
+          </div>
+          <div id="manualEntryWrap" class="manual-entry">
+            <input id="manualRepsInput" type="number" inputmode="numeric" min="1" max="1000" step="1" placeholder="Reps" />
+            <button id="addManualBtn" class="btn btn-secondary small" type="button">+ Manual</button>
+          </div>
+        </div>
+        <ul id="todaySetsList" class="sets-list">
+          <li class="empty-item">No sets logged yet today.</li>
+        </ul>
+      </section>
+
+      <!-- Bottom Test Mode Switcher -->
+      <section id="testModeSection" class="card test-mode-card">
+        <button id="testModeToggleBtn" class="btn btn-test-toggle" type="button">
+          Test Mode (Custom Goal)
+        </button>
+        <p id="testModeDesc" class="hint">
+          Set your own rep count to verify pushup posture detection, face verification, auto-recording, and camera stop without changing your 2027 stats.
+        </p>
+
+        <div id="testModeControls" class="test-controls hidden">
+          <div class="test-input-row">
+            <label for="testTargetInput" class="label">TEST TARGET REPS</label>
+            <div class="test-input-group">
+              <input id="testTargetInput" type="number" inputmode="numeric" min="1" max="500" step="1" value="3" />
+              <button id="applyTestTargetBtn" class="btn btn-warning small" type="button">Set Target</button>
+              <button id="resetTestBtn" class="btn btn-secondary small" type="button">Reset Test</button>
+            </div>
+          </div>
+          <div class="quick-targets">
+            <button class="btn btn-secondary small quick-target-btn" type="button" data-target="1">1 rep</button>
+            <button class="btn btn-secondary small quick-target-btn" type="button" data-target="3">3 reps</button>
+            <button class="btn btn-secondary small quick-target-btn" type="button" data-target="5">5 reps</button>
+            <button class="btn btn-secondary small quick-target-btn" type="button" data-target="10">10 reps</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- VIEW: HISTORY (Saved Proof Videos) -->
+    <section id="viewHistory" class="view-section hidden">
+      <div class="card">
+        <div class="section-header">
+          <div>
+            <h2>Video Proof History</h2>
+            <p id="historyStorageInfo" class="muted">0 videos · 0.0 MB on this device</p>
+          </div>
+          <button id="backFromHistoryBtn" class="btn btn-secondary small" type="button">Back</button>
+        </div>
+        <div id="historyList" class="history-list">
+          <p class="empty-item">No video proofs saved yet. Complete a camera set and it will appear here labeled by day and rep count.</p>
+        </div>
+        <p class="hint">
+          Videos are stored locally on this phone in IndexedDB (not sent to any server). Delete older clips anytime to free up space.
+        </p>
+      </div>
+    </section>
+
+    <!-- VIEW: JOIN VIA CODE -->
+    <section id="viewJoin" class="view-section hidden">
+      <div class="card">
+        <div class="section-header">
+          <div>
+            <h2>Join via Code</h2>
+            <p class="muted">Create or join a 6-character server code to compete with friends.</p>
+          </div>
+          <button id="backFromJoinBtn" class="btn btn-secondary small" type="button">Back</button>
+        </div>
+
+        <div id="syncStatusBox" class="sync-banner hidden"></div>
+
+        <div id="activeServerBox" class="server-active-box hidden">
+          <div>
+            <span class="label">CURRENT SERVER CODE</span>
+            <strong id="activeServerCodeText" class="code-display">------</strong>
+          </div>
+          <div class="proof-actions">
+            <button id="copyServerCodeBtn" class="btn btn-secondary small" type="button">Copy</button>
+            <button id="goToFriendsFromJoinBtn" class="btn btn-primary small" type="button">Friends</button>
+            <button id="leaveServerBtn" class="btn btn-danger-outline small" type="button">Leave</button>
+          </div>
+        </div>
+
+        <div class="join-panel">
+          <label class="label" for="serverCodeInput">6-CHARACTER CODE (LETTERS &amp; NUMBERS ONLY)</label>
+          <input id="serverCodeInput" class="code-input" type="text" maxlength="6" placeholder="ABC123" autocomplete="off" autocapitalize="characters" spellcheck="false" />
+          <div class="join-btn-row">
+            <button id="joinServerBtn" class="btn btn-primary" type="button">Join Server</button>
+            <button id="createServerBtn" class="btn btn-success" type="button">Create New Server</button>
+          </div>
+          <p id="joinFeedback" class="hint"></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW: FRIENDS LEADERBOARD -->
+    <section id="viewFriends" class="view-section hidden">
+      <div class="card">
+        <div class="section-header">
+          <div>
+            <h2>Friends</h2>
+            <p id="friendsSubtitle" class="muted">Daily server progress</p>
+          </div>
+          <div class="proof-actions">
+            <button id="refreshFriendsBtn" class="btn btn-secondary small" type="button">Refresh</button>
+            <button id="backFromFriendsBtn" class="btn btn-secondary small" type="button">Back</button>
+          </div>
+        </div>
+
+        <div id="friendsNoServer" class="empty-box hidden">
+          <p class="muted">You haven't joined a server yet. Enter or create a 6-character code to unlock Friends.</p>
+          <button id="openJoinFromFriendsBtn" class="btn btn-primary small mt-8" type="button">Join via Code</button>
+        </div>
+
+        <div id="friendsContent" class="hidden">
+          <div id="friendsSyncWarn" class="sync-banner hidden"></div>
+          <div class="friends-summary">
+            <span class="label">SERVER <strong id="friendsCodePill">------</strong></span>
+            <strong id="friendsDoneSummary">0 / 0 done today</strong>
+          </div>
+          <div id="friendsList" class="friends-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW: SETTINGS -->
+    <section id="viewSettings" class="view-section hidden">
+      <div class="card">
+        <div class="section-header">
+          <h2>Settings</h2>
+          <button id="backFromSettingsBtn" class="btn btn-secondary small" type="button">Back</button>
+        </div>
+
+        <!-- Sound Toggle -->
+        <div class="setting-row">
+          <div>
+            <strong>Sound Effects</strong>
+            <p class="muted small-text">Play rep chime, verification tone, and goal-complete sound.</p>
+          </div>
+          <button id="soundToggleBtn" class="btn btn-secondary small" type="button">Sound: ON</button>
+        </div>
+
+        <!-- Profile -->
+        <div class="setting-block">
+          <div class="profile-preview-row">
+            <img id="profileThumbImg" class="profile-thumb hidden" alt="Saved profile face" />
+            <div>
+              <strong id="settingsProfileName">Not enrolled</strong>
+              <p id="settingsDeviceId" class="muted small-text"></p>
+            </div>
+          </div>
+          <button id="rescanProfileBtn" class="btn btn-secondary small mt-8" type="button">Re-scan Name, Face &amp; Body</button>
+          <p class="hint">Re-scanning clears your saved face and body signature on this phone and re-runs onboarding.</p>
+        </div>
+
+        <!-- Live Server Sync URL -->
+        <div class="setting-block">
+          <label class="label" for="dbUrlInput">SERVER SYNC URL (OPTIONAL FIREBASE RTDB)</label>
+          <input id="dbUrlInput" class="text-input mt-6" type="url" placeholder="https://your-project-default-rtdb.firebaseio.com" autocomplete="off" />
+          <div class="proof-actions mt-8">
+            <button id="saveDbUrlBtn" class="btn btn-primary small" type="button">Save URL</button>
+            <button id="clearDbUrlBtn" class="btn btn-secondary small" type="button">Clear</button>
+          </div>
+          <p class="hint">Paste the same free Firebase Realtime Database URL on every friend's phone so 6-character server codes sync live across devices.</p>
+        </div>
+
+        <!-- Backup & Data -->
+        <div class="setting-block">
+          <span class="label">BACKUP &amp; DATA</span>
+          <div class="backup-actions mt-8">
+            <button id="exportBtn" class="btn btn-secondary" type="button">Export JSON</button>
+            <label class="btn btn-secondary file-label">
+              Import JSON
+              <input id="importFileInput" type="file" accept="application/json,.json" hidden />
+            </label>
+            <button id="clearTodayBtn" class="btn btn-danger-outline" type="button">Clear Today</button>
+          </div>
+          <p id="settingsFeedback" class="hint"></p>
         </div>
       </div>
     </section>
