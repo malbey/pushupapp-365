@@ -32,15 +32,15 @@
       </div>
       <div class="topbar-actions">
         <button id="muteBtn" class="icon-btn" type="button" aria-label="Toggle sound" title="Toggle rep chime">🔊</button>
-        <button id="settingsToggleBtn" class="icon-btn" type="button" aria-label="Settings" title="Calibration & backup">⚙️</button>
+        <button id="settingsToggleBtn" class="icon-btn" type="button" aria-label="Backup settings" title="Backup & data">⚙️</button>
       </div>
     </header>
 
-    <!-- Daily Progress Card -->
-    <section class="card stats-card">
+    <!-- Daily / Test Progress Card -->
+    <section id="statsCard" class="card stats-card">
       <div class="hero-metrics">
         <div>
-          <span class="label">TODAY</span>
+          <span id="statsGoalLabel" class="label">TODAY</span>
           <div class="big-stat"><span id="doneDisplay">0</span> <span class="slash">/</span> <span id="targetDisplay">1</span></div>
         </div>
         <div class="right-align">
@@ -53,7 +53,11 @@
         <div id="todayProgressFill" class="progress-fill" style="width: 0%"></div>
       </div>
 
-      <div class="sub-metrics">
+      <p id="testModeNote" class="test-note hidden">
+        Test reps do not affect your real streak or 2027 total.
+      </p>
+
+      <div id="subMetricsRow" class="sub-metrics">
         <div class="mini-stat">
           <span class="label">STREAK</span>
           <strong><span id="streakDisplay">0</span> days</strong>
@@ -67,31 +71,14 @@
           <strong id="yearPctDisplay">0.0%</strong>
         </div>
       </div>
-      <div class="progress-track thin">
+      <div id="yearProgressTrack" class="progress-track thin">
         <div id="yearProgressFill" class="progress-fill secondary" style="width: 0%"></div>
       </div>
     </section>
 
-    <!-- Settings / Calibration Drawer (hidden by default) -->
+    <!-- Backup & Data Drawer (hidden by default) -->
     <section id="settingsPanel" class="card settings-panel hidden">
-      <h2>Calibration &amp; Backup</h2>
-      <div class="slider-row">
-        <label for="downThresholdInput">Down angle (elbow bent): <strong><span id="downThresholdVal">95</span>°</strong></label>
-        <input id="downThresholdInput" type="range" min="65" max="125" value="95" />
-      </div>
-      <div class="slider-row">
-        <label for="upThresholdInput">Up angle (arm locked): <strong><span id="upThresholdVal">155</span>°</strong></label>
-        <input id="upThresholdInput" type="range" min="135" max="175" value="155" />
-      </div>
-      <div class="slider-row">
-        <label for="minConfInput">Joint confidence filter: <strong><span id="minConfVal">0.35</span></strong></label>
-        <input id="minConfInput" type="range" min="0.15" max="0.70" step="0.05" value="0.35" />
-      </div>
-      <div class="slider-row">
-        <label for="holdFramesInput">Hold frames (anti-jitter): <strong><span id="holdFramesVal">2</span></strong></label>
-        <input id="holdFramesInput" type="range" min="1" max="5" value="2" />
-      </div>
-
+      <h2>Backup &amp; Data</h2>
       <div class="backup-actions">
         <button id="exportBtn" class="btn btn-secondary" type="button">Export JSON</button>
         <label class="btn btn-secondary file-label">
@@ -123,16 +110,12 @@
           <strong id="liveSetReps" class="accent">0</strong>
         </div>
         <div class="readout">
-          <span class="label">ELBOW</span>
-          <strong><span id="liveAngle">--</span>°</strong>
+          <span class="label">LEFT TO GOAL</span>
+          <strong id="liveLeft">1</strong>
         </div>
         <div class="readout">
           <span class="label">PHASE</span>
           <strong id="livePhase">UP</strong>
-        </div>
-        <div class="readout">
-          <span class="label">ARM</span>
-          <strong id="armBadge">--</strong>
         </div>
       </div>
 
@@ -145,21 +128,52 @@
         <button id="proofCardBtn" class="btn btn-secondary" type="button">Proof Card</button>
       </div>
 
+      <div id="noticeBanner" class="notice-banner hidden"></div>
       <div id="proofResultArea" class="proof-result hidden"></div>
     </section>
 
     <!-- Manual Set + History -->
-    <section class="card">
+    <section id="setsCard" class="card">
       <div class="manual-header">
-        <h2>Today's Sets</h2>
-        <div class="manual-entry">
-          <input id="manualRepsInput" type="number" inputmode="numeric" min="1" max="500" placeholder="Reps" />
+        <div>
+          <h2 id="setsCardTitle">Today's Sets</h2>
+          <p id="setsCardSubtitle" class="hint-inline hidden">Real logs — untouched by Test Mode</p>
+        </div>
+        <div id="manualEntryWrap" class="manual-entry">
+          <input id="manualRepsInput" type="number" inputmode="numeric" min="1" max="1000" step="1" placeholder="Reps" />
           <button id="addManualBtn" class="btn btn-secondary small" type="button">+ Manual</button>
         </div>
       </div>
       <ul id="todaySetsList" class="sets-list">
         <li class="empty-item">No sets logged yet today.</li>
       </ul>
+    </section>
+
+    <!-- Bottom Test Mode Switcher -->
+    <section id="testModeSection" class="card test-mode-card">
+      <button id="testModeToggleBtn" class="btn btn-test-toggle" type="button">
+        Test Mode (Custom Goal)
+      </button>
+      <p id="testModeDesc" class="hint">
+        Set your own rep count to verify rep counting and automatic camera stop without touching your 2027 stats.
+      </p>
+
+      <div id="testModeControls" class="test-controls hidden">
+        <div class="test-input-row">
+          <label for="testTargetInput" class="label">TEST TARGET REPS</label>
+          <div class="test-input-group">
+            <input id="testTargetInput" type="number" inputmode="numeric" min="1" max="500" step="1" value="3" />
+            <button id="applyTestTargetBtn" class="btn btn-warning small" type="button">Set Target</button>
+            <button id="resetTestBtn" class="btn btn-secondary small" type="button">Reset Test</button>
+          </div>
+        </div>
+        <div class="quick-targets">
+          <button class="btn btn-secondary small quick-target-btn" type="button" data-target="1">1 rep</button>
+          <button class="btn btn-secondary small quick-target-btn" type="button" data-target="3">3 reps</button>
+          <button class="btn btn-secondary small quick-target-btn" type="button" data-target="5">5 reps</button>
+          <button class="btn btn-secondary small quick-target-btn" type="button" data-target="10">10 reps</button>
+        </div>
+      </div>
     </section>
   </div>
 </body>
