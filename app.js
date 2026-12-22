@@ -14,23 +14,40 @@
   const DEVICE_ID_KEY = 'pushup365_device_id_v1';
   const PRE_SEASON_TARGET = 10;
 
-  // Rep & Posture Thresholds (Forgiving & smooth: front-view knees-free + side-view)
-  const SIDE_DOWN_ANGLE = 110;
-  const SIDE_UP_ANGLE = 144;
-  const FRONT_DOWN_ANGLE = 118;
+  // Rep & Posture Thresholds (Fast front/side tracking, leg-independent, dual-speed smoothed)
+  const SIDE_DOWN_ANGLE = 112;
+  const SIDE_UP_ANGLE = 142;
+  const FRONT_DOWN_ANGLE = 120;
   const FRONT_UP_ANGLE = 132;
+  const FAST_DOWN_ANGLE_MARGIN = 8;
+  const FAST_UP_ANGLE_MARGIN = 8;
   const MIN_CONF = 0.27;
+  const SKELETON_MIN_CONF = 0.35;
+  const SKELETON_LEG_MIN_CONF = 0.42;
   const HOLD_FRAMES = 2;
   const ARM_SWITCH_MARGIN = 0.20;
-  const MIN_REP_INTERVAL_MS = 420;
+  const MIN_REP_INTERVAL_MS = 340;
   const AUTO_STOP_DELAY_MS = 1200;
   const POSTURE_GRACE_FRAMES = 14;
   const MAX_SIDE_TORSO_ANGLE_DEG = 56;
-  const MIN_SIDE_HIP_ANGLE_DEG = 110;
   const MAX_FRONT_STANDING_RATIO = 1.56; // hipBelowShoulder / shoulderWidth (> ~1.56 is upright standing)
-  const FRONT_SHOULDER_DROP_FACTOR = 0.11;
-  const SIDE_SHOULDER_DROP_FACTOR = 0.10;
+  const FRONT_SHOULDER_DROP_FACTOR = 0.10;
+  const SIDE_SHOULDER_DROP_FACTOR = 0.09;
+  const FRONT_GAP_DOWN_RATIO = 0.74;
+  const FRONT_GAP_UP_RATIO = 0.80;
+  const TOP_BASELINE_DRIFT_FRAMES = 10;
   const COUNTDOWN_SECONDS = 3;
+
+  // Dual-speed keypoint & angle smoothing
+  const KP_SMOOTH_DEADBAND = 0.006;
+  const KP_FAST_SPEED_THRESHOLD = 0.022;
+  const KP_SMOOTH_SLOW = 0.22;
+  const KP_SMOOTH_FAST = 0.82;
+  const KP_FAST_TRACK_MIN = 0.58;
+  const KP_FAST_TRACK_MAX = 0.90;
+  const ANGLE_SMOOTH_SLOW = 0.36;
+  const ANGLE_SMOOTH_MID = 0.62;
+  const ANGLE_SMOOTH_FAST = 0.84;
 
   // Face Feature Dimensions (32x32 roll-aligned canonical patch)
   const FACE_PATCH_SIZE = 32;
@@ -70,7 +87,7 @@
   const MEDIA_DB_NAME = 'pushup365_media_v1';
   const MEDIA_STORE_NAME = 'proofs';
 
-  const SKELETON_EDGES = [
+  const SKELETON_UPPER_EDGES = [
     ['left_shoulder', 'right_shoulder'],
     ['left_shoulder', 'left_elbow'],
     ['left_elbow', 'left_wrist'],
@@ -78,12 +95,27 @@
     ['right_elbow', 'right_wrist'],
     ['left_shoulder', 'left_hip'],
     ['right_shoulder', 'right_hip'],
-    ['left_hip', 'right_hip'],
+    ['left_hip', 'right_hip']
+  ];
+
+  const SKELETON_LEG_EDGES = [
     ['left_hip', 'left_knee'],
     ['left_knee', 'left_ankle'],
     ['right_hip', 'right_knee'],
     ['right_knee', 'right_ankle']
   ];
+
+  const SKELETON_UPPER_JOINTS = new Set([
+    'left_shoulder', 'right_shoulder',
+    'left_elbow', 'right_elbow',
+    'left_wrist', 'right_wrist',
+    'left_hip', 'right_hip'
+  ]);
+
+  const SKELETON_LEG_JOINTS = new Set([
+    'left_knee', 'right_knee',
+    'left_ankle', 'right_ankle'
+  ]);
 
   // Precomputed elliptical face masks (matches 32x32 canonical patch and 12x12 coarse luma grid)
   const FACE_MASK_32 = new Uint8Array(FACE_PATCH_SIZE * FACE_PATCH_SIZE);
@@ -120,7 +152,9 @@
   // Reusable scratch buffers for fast DoG blur
   const blurTmpBuf = new Float32Array(FACE_PATCH_SIZE * FACE_PATCH_SIZE);
 
-  // Adaptive velocity-aware keypoint smoother (steady when still, snappy when moving)
+  // Dual-speed velocity-aware keypoint smoother:
+  // x/y stay steady when still and ramp up smoothly during motion;
+  // fx/fy track rapidly with minimal lag for snappy pushup rep counting.
   function createKeypointSmoother() {
     const map = {};
     return {
@@ -134,24 +168,48 @@
         const out = [];
 
         for (const kp of rawKeypoints) {
+          const score = kp.score || 0;
           const prev = map[kp.name];
           if (!prev || now - prev.ts > 480 || Math.hypot(kp.x - prev.x, kp.y - prev.y) > maxJump) {
-            const fresh = { name: kp.name, x: kp.x, y: kp.y, score: kp.score || 0, ts: now };
+            const fresh = {
+              name: kp.name,
+              x: kp.x,
+              y: kp.y,
+              fx: kp.x,
+              fy: kp.y,
+              score,
+              ts: now
+            };
             map[kp.name] = fresh;
-            out.push({ name: fresh.name, x: fresh.x, y: fresh.y, score: fresh.score });
+            out.push({ name: fresh.name, x: fresh.x, y: fresh.y, fx: fresh.fx, fy: fresh.fy, score: fresh.score });
           } else {
             const speed = Math.hypot(kp.x - prev.x, kp.y - prev.y) / diag;
-            const alpha = Math.max(0.26, Math.min(0.80, 0.26 + speed * 3.8));
-            prev.x += (kp.x - prev.x) * alpha;
-            prev.y += (kp.y - prev.y) * alpha;
-            prev.score = prev.score * 0.55 + (kp.score || 0) * 0.45;
+            const confFactor = score >= 0.45 ? 1.0 : Math.max(0.45, score / 0.45);
+            const t = Math.max(
+              0,
+              Math.min(1, (speed - KP_SMOOTH_DEADBAND) / Math.max(0.001, KP_FAST_SPEED_THRESHOLD - KP_SMOOTH_DEADBAND))
+            );
+            const baseAlpha = (KP_SMOOTH_SLOW + (KP_SMOOTH_FAST - KP_SMOOTH_SLOW) * t) * confFactor;
+            const fastAlpha = Math.max(KP_FAST_TRACK_MIN, Math.min(KP_FAST_TRACK_MAX, 0.58 + speed * 8.0)) * confFactor;
+
+            prev.x += (kp.x - prev.x) * baseAlpha;
+            prev.y += (kp.y - prev.y) * baseAlpha;
+            prev.fx += (kp.x - prev.fx) * fastAlpha;
+            prev.fy += (kp.y - prev.fy) * fastAlpha;
+            prev.score = prev.score * 0.55 + score * 0.45;
             prev.ts = now;
-            out.push({ name: prev.name, x: prev.x, y: prev.y, score: prev.score });
+            out.push({ name: prev.name, x: prev.x, y: prev.y, fx: prev.fx, fy: prev.fy, score: prev.score });
           }
         }
         return out;
       }
     };
+  }
+
+  function fastPt(kp) {
+    return kp && typeof kp.fx === 'number' && typeof kp.fy === 'number'
+      ? { x: kp.fx, y: kp.fy, score: kp.score || 0 }
+      : kp;
   }
 
   // ---- Persistent State ----
@@ -219,6 +277,7 @@
   let maxShoulderDropInRep = 0;
   let maxWristDriftInRep = 0;
   let minGapInRep = null;
+  let topRestFrames = 0;
   let currentPostureMode = 'front';
 
   // Auto-stop & Auto-recording
@@ -883,7 +942,7 @@
           el.countdownOverlay.classList.add('hidden');
           el.countdownNumber.classList.remove('pop', 'go');
 
-          resetRepAnchor();
+          resetRepAnchor(false);
           phase = 'up';
           el.livePhase.textContent = 'UP';
           updateFullscreenHud();
@@ -1715,7 +1774,8 @@
     targetCtx.restore();
   }
 
-  // ---- Flexible Pushup Posture Validator (Front View w/o Knees + Side View) ----
+  // ---- Leg-Independent Pushup Posture Validator (Front View & Side View) ----
+  // Evaluates shoulders/hips only — never depends on knees or ankles being visible or straight.
   function checkPushupPosture(keypoints) {
     const m = kpMap(keypoints);
     const hasLS = isValidKp(m.left_shoulder, MIN_CONF);
@@ -1730,42 +1790,33 @@
     const midS = hasLS && hasRS
       ? { x: (m.left_shoulder.x + m.right_shoulder.x) / 2, y: (m.left_shoulder.y + m.right_shoulder.y) / 2 }
       : (hasLS ? m.left_shoulder : m.right_shoulder);
+    const shoulderW = hasLS && hasRS ? dist(m.left_shoulder, m.right_shoulder) : null;
 
-    // Check side-view horizontal plank if at least one hip is visible
+    // Evaluate torso orientation from shoulders & hips only (no knee/ankle requirement)
     if (hasLH || hasRH) {
       const midH = hasLH && hasRH
         ? { x: (m.left_hip.x + m.right_hip.x) / 2, y: (m.left_hip.y + m.right_hip.y) / 2 }
         : (hasLH ? m.left_hip : m.right_hip);
       const torsoAngle = (Math.atan2(Math.abs(midH.y - midS.y), Math.abs(midH.x - midS.x)) * 180) / Math.PI;
       if (torsoAngle <= MAX_SIDE_TORSO_ANGLE_DEG) {
-        const kneePairs = [
-          [m.left_shoulder, m.left_hip, m.left_knee],
-          [m.right_shoulder, m.right_hip, m.right_knee]
-        ];
-        for (const [s, h, k] of kneePairs) {
-          if (isValidKp(s, 0.38) && isValidKp(h, 0.38) && isValidKp(k, 0.42)) {
-            if (computeAngle(s, h, k) < MIN_SIDE_HIP_ANGLE_DEG) {
-              return { ok: false, reason: 'Straighten your hips slightly' };
-            }
-            break;
-          }
-        }
-        return { ok: true, mode: 'side', midS };
+        return { ok: true, mode: 'side', midS, shoulderW };
       }
 
-      // If BOTH shoulders & hips are clearly visible facing camera, block upright standing
-      if (hasLS && hasRS) {
-        const shoulderW = dist(m.left_shoulder, m.right_shoulder);
+      // Guard against upright standing when facing the camera with hips clearly below shoulders
+      if (
+        hasLS && hasRS && shoulderW > 18 &&
+        ((hasLH && hasRH) || isValidKp(hasLH ? m.left_hip : m.right_hip, 0.38))
+      ) {
         const hipBelowShoulderY = midH.y - midS.y;
-        if (shoulderW > 18 && hipBelowShoulderY > shoulderW * MAX_FRONT_STANDING_RATIO) {
+        if (hipBelowShoulderY > shoulderW * MAX_FRONT_STANDING_RATIO) {
           return { ok: false, reason: 'Get in pushup position (standing ignored)' };
         }
       }
     }
 
-    // Front view (works cleanly with NO knees and even cropped hips)
+    // Front view (completely independent of hips, knees, and ankles)
     if (hasLS && hasRS) {
-      return { ok: true, mode: 'front', midS, shoulderW: dist(m.left_shoulder, m.right_shoulder) };
+      return { ok: true, mode: 'front', midS, shoulderW };
     }
 
     return { ok: false, reason: 'Show both shoulders (front) or hips (side)' };
@@ -1791,20 +1842,26 @@
     return leftScore >= rightScore ? { side: 'L', points: left } : { side: 'R', points: right };
   }
 
-  function getStableWristY(keypoints, fallbackWrist) {
+  function getStableWristY(keypoints, fallbackWrist, useFast = false) {
     const m = kpMap(keypoints);
-    const lw = isValidKp(m.left_wrist, MIN_CONF) ? m.left_wrist.y : null;
-    const rw = isValidKp(m.right_wrist, MIN_CONF) ? m.right_wrist.y : null;
+    const getY = (kp) => (useFast && typeof kp.fy === 'number' ? kp.fy : kp.y);
+    const lw = isValidKp(m.left_wrist, MIN_CONF) ? getY(m.left_wrist) : null;
+    const rw = isValidKp(m.right_wrist, MIN_CONF) ? getY(m.right_wrist) : null;
     if (lw !== null && rw !== null) return (lw + rw) / 2;
     if (lw !== null) return lw;
     if (rw !== null) return rw;
-    return fallbackWrist ? fallbackWrist.y : null;
+    return fallbackWrist ? getY(fallbackWrist) : null;
   }
 
-  function resetRepAnchor() {
-    upShoulderY = null;
-    upWristY = null;
-    upGap = null;
+  // Preserves upShoulderY / upWristY / upGap between consecutive reps so fast
+  // back-to-back pushups don't re-anchor mid-descent. Pass false for a hard reset.
+  function resetRepAnchor(preserveBaseline = false) {
+    if (!preserveBaseline) {
+      upShoulderY = null;
+      upWristY = null;
+      upGap = null;
+      topRestFrames = 0;
+    }
     maxShoulderDropInRep = 0;
     maxWristDriftInRep = 0;
     minGapInRep = null;
@@ -1822,8 +1879,8 @@
       phase = 'up';
       el.livePhase.textContent = 'UP';
       updateFullscreenHud();
-      resetRepAnchor();
     }
+    resetRepAnchor(false);
     setPostureBanner(reason, '');
   }
 
@@ -1933,14 +1990,27 @@
       return;
     }
 
+    const modeChanged = posture.mode !== currentPostureMode;
     postureGraceCount = 0;
     currentPostureMode = posture.mode;
 
+    const kpDict = kpMap(keypoints);
     const [shoulder, elbow, wrist] = best.points;
-    const armLen = Math.max(10, dist(shoulder, elbow) + dist(elbow, wrist));
+    const fShoulder = fastPt(shoulder);
+    const fElbow = fastPt(elbow);
+    const fWrist = fastPt(wrist);
+
+    const armLen = Math.max(10, dist(fShoulder, fElbow) + dist(fElbow, fWrist));
     const scale = posture.mode === 'front' ? Math.max(armLen * 0.85, posture.shoulderW || 40) : armLen;
-    const trackedShoulderY = posture.mode === 'front' ? posture.midS.y : shoulder.y;
-    const trackedWristY = posture.mode === 'front' ? getStableWristY(keypoints, wrist) : wrist.y;
+
+    const fLS = isValidKp(kpDict.left_shoulder, MIN_CONF) ? fastPt(kpDict.left_shoulder) : null;
+    const fRS = isValidKp(kpDict.right_shoulder, MIN_CONF) ? fastPt(kpDict.right_shoulder) : null;
+    const trackedShoulderY = posture.mode === 'front'
+      ? (fLS && fRS ? (fLS.y + fRS.y) * 0.5 : posture.midS.y)
+      : fShoulder.y;
+    const trackedWristY = posture.mode === 'front'
+      ? getStableWristY(keypoints, wrist, true)
+      : fWrist.y;
 
     // Reject hands clearly raised high in the air
     if (trackedWristY < trackedShoulderY - scale * 0.36) {
@@ -1950,14 +2020,34 @@
 
     setPostureBanner(posture.mode === 'front' ? 'Front view locked' : 'Side view locked', 'ok');
 
-    if (activeArmSide !== best.side) {
+    // In front view, blend both arms when both are confident for steadier fast tracking
+    let rawAngle = computeAngle(fShoulder, fElbow, fWrist);
+    if (posture.mode === 'front') {
+      const lArm = [kpDict.left_shoulder, kpDict.left_elbow, kpDict.left_wrist];
+      const rArm = [kpDict.right_shoulder, kpDict.right_elbow, kpDict.right_wrist];
+      if (lArm.every((k) => isValidKp(k, MIN_CONF)) && rArm.every((k) => isValidKp(k, MIN_CONF))) {
+        rawAngle = (
+          computeAngle(fastPt(lArm[0]), fastPt(lArm[1]), fastPt(lArm[2])) +
+          computeAngle(fastPt(rArm[0]), fastPt(rArm[1]), fastPt(rArm[2]))
+        ) * 0.5;
+      }
+    }
+
+    if (modeChanged) {
       activeArmSide = best.side;
       candidateFrames = 0;
-      smoothedAngle = computeAngle(shoulder, elbow, wrist);
-      resetRepAnchor();
+      smoothedAngle = rawAngle;
+      resetRepAnchor(false);
+    } else if (activeArmSide !== best.side) {
+      activeArmSide = best.side;
+      candidateFrames = 0;
+      smoothedAngle = rawAngle;
+      // Preserve baseline across momentary dominant-arm switches within the same view
+      resetRepAnchor(true);
     } else {
-      const rawAngle = computeAngle(shoulder, elbow, wrist);
-      smoothedAngle = smoothedAngle * 0.50 + rawAngle * 0.50;
+      const angleDelta = Math.abs(rawAngle - smoothedAngle);
+      const angleAlpha = angleDelta > 12 ? ANGLE_SMOOTH_FAST : angleDelta > 5 ? ANGLE_SMOOTH_MID : ANGLE_SMOOTH_SLOW;
+      smoothedAngle += (rawAngle - smoothedAngle) * angleAlpha;
     }
 
     const downAngleLimit = posture.mode === 'front' ? FRONT_DOWN_ANGLE : SIDE_DOWN_ANGLE;
@@ -1965,20 +2055,55 @@
     const gap = trackedWristY - trackedShoulderY;
 
     if (phase === 'up') {
-      if (upShoulderY === null || trackedShoulderY < upShoulderY) upShoulderY = trackedShoulderY;
+      if (upShoulderY === null) {
+        upShoulderY = trackedShoulderY;
+      } else if (trackedShoulderY < upShoulderY) {
+        // Track higher top lockout promptly while clamping single-frame upward spikes
+        upShoulderY = Math.max(trackedShoulderY, upShoulderY - scale * 0.25);
+        topRestFrames = 0;
+      }
       if (upWristY === null) upWristY = trackedWristY;
-      else upWristY = upWristY * 0.85 + trackedWristY * 0.15;
-      if (upGap === null || gap > upGap) upGap = gap;
+      else upWristY = upWristY * 0.82 + trackedWristY * 0.18;
+      if (upGap === null) {
+        upGap = gap;
+      } else if (gap > upGap) {
+        upGap = Math.min(gap, upGap + scale * 0.25);
+      }
+
+      // Gently re-center baseline only while clearly resting extended at the top
+      const isRestingAtTop = rawAngle >= upAngleLimit + 4 && upGap !== null && upGap > 0 && gap >= upGap * 0.92;
+      if (isRestingAtTop && Math.abs(trackedShoulderY - upShoulderY) < scale * 0.16) {
+        topRestFrames += 1;
+        if (topRestFrames >= TOP_BASELINE_DRIFT_FRAMES) {
+          upShoulderY += (trackedShoulderY - upShoulderY) * 0.08;
+          upGap += (gap - upGap) * 0.08;
+        }
+      } else {
+        topRestFrames = 0;
+      }
 
       const dropSoFar = trackedShoulderY - upShoulderY;
-      const compressedFront = posture.mode === 'front' && upGap > scale * 0.16 && gap <= upGap * 0.72 && dropSoFar >= Math.max(6, scale * 0.08);
-      const bentElbow = smoothedAngle <= downAngleLimit && (posture.mode === 'side' || dropSoFar >= Math.max(4, scale * 0.05));
+      const validPositiveGap = upGap !== null && upGap > scale * 0.14;
+      const compressedFront = posture.mode === 'front'
+        && validPositiveGap
+        && gap <= upGap * FRONT_GAP_DOWN_RATIO
+        && dropSoFar >= Math.max(5, scale * 0.06);
+      const bentElbow = smoothedAngle <= downAngleLimit
+        && (posture.mode === 'side' || dropSoFar >= Math.max(4, scale * 0.04));
+      const fastDrop = validPositiveGap
+        && gap <= upGap * 0.72
+        && dropSoFar >= Math.max(8, scale * (posture.mode === 'front' ? FRONT_SHOULDER_DROP_FACTOR : SIDE_SHOULDER_DROP_FACTOR))
+        && rawAngle <= downAngleLimit + 10;
 
-      if (bentElbow || compressedFront) {
+      if (bentElbow || compressedFront || fastDrop) {
+        const strongDown = smoothedAngle <= downAngleLimit - FAST_DOWN_ANGLE_MARGIN
+          || (validPositiveGap && gap <= upGap * 0.64 && dropSoFar >= Math.max(6, scale * 0.08));
+        const neededFrames = strongDown ? 1 : HOLD_FRAMES;
         candidateFrames += 1;
-        if (candidateFrames >= HOLD_FRAMES) {
+        if (candidateFrames >= neededFrames) {
           phase = 'down';
           candidateFrames = 0;
+          topRestFrames = 0;
           maxShoulderDropInRep = Math.max(0, dropSoFar);
           maxWristDriftInRep = Math.abs(trackedWristY - upWristY);
           minGapInRep = gap;
@@ -1997,14 +2122,23 @@
       minGapInRep = minGapInRep === null ? gap : Math.min(minGapInRep, gap);
 
       const now = performance.now();
-      const shoulderRoseBack = upShoulderY === null || trackedShoulderY <= upShoulderY + maxShoulderDropInRep * 0.62;
-      const extendedBack = smoothedAngle >= upAngleLimit || (posture.mode === 'front' && upGap !== null && gap >= upGap * 0.80 && shoulderRoseBack);
+      const validPositiveGap = upGap !== null && upGap > scale * 0.14;
+      const shoulderRoseBack = upShoulderY === null
+        || trackedShoulderY <= upShoulderY + Math.max(maxShoulderDropInRep * 0.58, 6);
+      const extendedBack = smoothedAngle >= upAngleLimit
+        || (posture.mode === 'front' && validPositiveGap && gap >= upGap * FRONT_GAP_UP_RATIO && shoulderRoseBack);
 
       if (extendedBack && shoulderRoseBack && now - lastRepTime >= MIN_REP_INTERVAL_MS) {
+        const strongUp = smoothedAngle >= upAngleLimit + FAST_UP_ANGLE_MARGIN
+          || (posture.mode === 'front' && validPositiveGap && gap >= upGap * 0.88);
+        const neededFrames = strongUp ? 1 : HOLD_FRAMES;
         candidateFrames += 1;
-        if (candidateFrames >= HOLD_FRAMES) {
-          const minDropRequired = Math.max(7, scale * (posture.mode === 'front' ? FRONT_SHOULDER_DROP_FACTOR : SIDE_SHOULDER_DROP_FACTOR));
-          const wristPlantedOk = maxWristDriftInRep <= Math.max(maxShoulderDropInRep * 0.90, scale * 0.28);
+        if (candidateFrames >= neededFrames) {
+          const minDropRequired = Math.max(
+            7,
+            scale * (posture.mode === 'front' ? FRONT_SHOULDER_DROP_FACTOR : SIDE_SHOULDER_DROP_FACTOR)
+          );
+          const wristPlantedOk = maxWristDriftInRep <= Math.max(maxShoulderDropInRep * 0.95, scale * 0.30);
 
           phase = 'up';
           candidateFrames = 0;
@@ -2040,7 +2174,8 @@
               setPostureBanner('Drop chest deeper to count rep', '');
             }
           }
-          resetRepAnchor();
+          // Preserve baseline across consecutive reps so fast Rep 2+ never loses its anchor
+          resetRepAnchor(true);
         }
       } else {
         candidateFrames = Math.max(0, candidateFrames - 1);
@@ -2084,9 +2219,19 @@
   }
 
   // ---- Overlay Drawing ----
-  function drawSkeletonOn(targetCtx, width, height, keypoints, mirrorFlag, strokeOverride = null) {
+  // Filtered skeleton overlay: upper body/arms/hips only during live pushups (no face dots or noisy leg flicker).
+  // Pass opts.showLegs = true during body enrollment to display high-confidence leg joints as well.
+  function drawSkeletonOn(targetCtx, width, height, keypoints, mirrorFlag, strokeOverride = null, opts = {}) {
     const m = kpMap(keypoints);
     const sx = (x) => (mirrorFlag ? width - x : x);
+    const minConf = typeof opts.minConf === 'number' ? opts.minConf : SKELETON_MIN_CONF;
+    const showLegs = Boolean(opts.showLegs);
+    const legMinConf = Math.max(minConf, SKELETON_LEG_MIN_CONF);
+    const pad = Math.max(12, width * 0.03);
+    const maxEdgeLen = Math.hypot(width, height) * 0.72;
+
+    const inBounds = (kp) => kp.x >= -pad && kp.x <= width + pad && kp.y >= -pad && kp.y <= height + pad;
+
     const strokeColor = strokeOverride || (goalStopTriggered || performance.now() < lastRepFlashUntil
       ? 'rgba(56, 189, 248, 0.92)'
       : phase === 'down'
@@ -2098,20 +2243,33 @@
     targetCtx.lineCap = 'round';
     targetCtx.lineJoin = 'round';
 
-    for (const [aName, bName] of SKELETON_EDGES) {
-      const a = m[aName];
-      const b = m[bName];
-      if (!isValidKp(a, MIN_CONF) || !isValidKp(b, MIN_CONF)) continue;
-      targetCtx.beginPath();
-      targetCtx.moveTo(sx(a.x), a.y);
-      targetCtx.lineTo(sx(b.x), b.y);
-      targetCtx.stroke();
+    const drawEdges = (edges, confLimit) => {
+      for (const [aName, bName] of edges) {
+        const a = m[aName];
+        const b = m[bName];
+        if (!isValidKp(a, confLimit) || !isValidKp(b, confLimit)) continue;
+        if (!inBounds(a) || !inBounds(b)) continue;
+        if (dist(a, b) > maxEdgeLen) continue;
+        targetCtx.beginPath();
+        targetCtx.moveTo(sx(a.x), a.y);
+        targetCtx.lineTo(sx(b.x), b.y);
+        targetCtx.stroke();
+      }
+    };
+
+    drawEdges(SKELETON_UPPER_EDGES, minConf);
+    if (showLegs) {
+      drawEdges(SKELETON_LEG_EDGES, legMinConf);
     }
 
+    const jointRadius = Math.max(4, width * 0.01);
     for (const kp of keypoints) {
-      if (!isValidKp(kp, MIN_CONF)) continue;
+      const isUpper = SKELETON_UPPER_JOINTS.has(kp.name);
+      const isLeg = showLegs && SKELETON_LEG_JOINTS.has(kp.name);
+      if (!isUpper && !isLeg) continue;
+      if (!isValidKp(kp, isLeg ? legMinConf : minConf) || !inBounds(kp)) continue;
       targetCtx.beginPath();
-      targetCtx.arc(sx(kp.x), kp.y, Math.max(4, width * 0.01), 0, Math.PI * 2);
+      targetCtx.arc(sx(kp.x), kp.y, jointRadius, 0, Math.PI * 2);
       targetCtx.fillStyle = 'rgba(255, 255, 255, 0.88)';
       targetCtx.fill();
       targetCtx.lineWidth = 1.5;
@@ -2279,7 +2437,7 @@
     countdownActive = false;
     countdownDone = false;
     postureGraceCount = 0;
-    resetRepAnchor();
+    resetRepAnchor(false);
 
     isStartingCamera = true;
     const sessionToken = ++cameraSessionId;
@@ -3144,7 +3302,7 @@
     lastRepTime = -MIN_REP_INTERVAL_MS;
     activeArmSide = null;
     postureGraceCount = 0;
-    resetRepAnchor();
+    resetRepAnchor(false);
     el.liveSetReps.textContent = '0';
     el.livePhase.textContent = 'UP';
     updateLiveLeftReadout();
@@ -3690,7 +3848,8 @@
                 canvasEl.height,
                 lastObKeypoints,
                 true,
-                lastObBodyOk ? 'rgba(34, 197, 94, 0.85)' : 'rgba(56, 189, 248, 0.72)'
+                lastObBodyOk ? 'rgba(34, 197, 94, 0.85)' : 'rgba(56, 189, 248, 0.72)',
+                { showLegs: true, minConf: 0.32 }
               );
             }
             drawBottomProgressBar(ctxEl, canvasEl.width, canvasEl.height, obBodyDisplayProgress, '#22c55e');
