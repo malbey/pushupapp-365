@@ -1,290 +1,449 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover" />
-  <meta name="theme-color" content="#0b1020" />
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
+  <meta name="theme-color" content="#0b0f17" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Pushup 365" />
   <title>Pushup 365</title>
-  <link rel="stylesheet" href="./styles.css?v=7" />
-  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js" defer></script>
-  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/pose-detection@2.1.3/dist/pose-detection.min.js" defer></script>
-  <script src="./app.js?v=7" defer></script>
+
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
+  <link rel="stylesheet" href="./styles.css" />
+
+  <!-- TensorFlow.js + MoveNet (no build step required) -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4/dist/tf.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/pose-detection@2/dist/pose-detection.min.js" defer></script>
+  <script src="./app.js" defer></script>
 </head>
 <body>
-  <!-- Onboarding Overlay (3 steps: Name -> 3-angle Face Scan -> Full-Body Scan) -->
-  <div id="onboardingScreen" class="onboarding hidden" role="dialog" aria-modal="true">
-    <div class="ob-card">
-      <div class="ob-progress-dots">
-        <span id="obDot1" class="ob-dot active"></span>
-        <span id="obDot2" class="ob-dot"></span>
-        <span id="obDot3" class="ob-dot"></span>
+  <!-- First-use / Upgraded Profile Onboarding Overlay -->
+  <div id="onboardingScreen" class="onboarding-overlay hidden">
+    <div class="onboarding-card">
+      <div class="onboarding-steps">
+        <span id="obDot1" class="ob-dot active">1. Name</span>
+        <span id="obDot2" class="ob-dot">2. Face</span>
+        <span id="obDot3" class="ob-dot">3. Body &amp; Pose</span>
       </div>
 
       <!-- Step 1: Name -->
-      <section id="obStep1" class="ob-step">
-        <h1 class="ob-title">Create Profile</h1>
-        <p class="ob-sub">Enter your display name to register.</p>
-        <input id="obNameInput" class="input" type="text" maxlength="24" placeholder="Your name" autocomplete="name" />
-        <p id="obStep1Err" class="err-text"></p>
-        <button id="obNextToFaceBtn" class="btn btn-primary btn-block" type="button">Continue</button>
-      </section>
+      <div id="obStep1" class="ob-step">
+        <h1>Welcome to Pushup 365</h1>
+        <p class="muted">
+          Set up your name plus a higher-detail local face (with quick head-turn check) and body scan so only you can count your pushups.
+        </p>
+        <label class="label ob-label" for="obNameInput">YOUR NAME</label>
+        <input id="obNameInput" class="text-input" type="text" maxlength="24" placeholder="Enter your name" autocomplete="off" />
+        <p id="obStep1Err" class="error-text hidden"></p>
+        <button id="obNextToFaceBtn" class="btn btn-primary full-width" type="button">Continue to Face Scan</button>
+      </div>
 
-      <!-- Step 2: 3-Angle Face Scan -->
-      <section id="obStep2" class="ob-step hidden">
-        <h2 class="ob-title">Face Setup</h2>
-        <div class="ob-step-badges">
-          <span id="obFaceBadge0" class="step-badge active">1. Straight</span>
-          <span id="obFaceBadge1" class="step-badge">2. Left</span>
-          <span id="obFaceBadge2" class="step-badge">3. Right</span>
+      <!-- Step 2: Face Scan (Straight + Head Turn Liveness) -->
+      <div id="obStep2" class="ob-step hidden">
+        <h2>Step 2: Face Scan</h2>
+        <p id="obFaceInstructions" class="muted">
+          Center your face inside the oval in good lighting and look straight ahead. Next, you'll turn slightly left or right.
+        </p>
+        <div class="scan-stage">
+          <video id="obFaceVideo" playsinline muted autoplay class="scan-video mirrored"></video>
+          <canvas id="obFaceCanvas" class="scan-canvas"></canvas>
+          <div class="face-oval"></div>
+          <div id="obFacePill" class="status-pill">Ready</div>
         </div>
-        <div class="ob-stage">
-          <video id="obFaceVideo" playsinline webkit-playsinline muted autoplay class="raw-video"></video>
-          <canvas id="obFaceCanvas"></canvas>
-          <div id="obFacePill" class="ob-pill">Tap Start Scan</div>
-        </div>
-        <div class="bar-track"><div id="obFaceBarFill" class="bar-fill"></div></div>
-        <p id="obFaceInstructions" class="ob-guide">Face a soft light source so your face is evenly lit.</p>
-        <div class="ob-actions">
-          <button id="obBackToNameBtn" class="btn btn-ghost" type="button">Back</button>
+        <div class="ob-btn-row">
+          <button id="obBackToNameBtn" class="btn btn-secondary" type="button">Back</button>
           <button id="obStartFaceScanBtn" class="btn btn-primary" type="button">Start Face Scan</button>
         </div>
-      </section>
+        <p id="obFaceHint" class="hint center-text">Tap Start Face Scan to open the camera.</p>
+      </div>
 
-      <!-- Step 3: Full-Body Scan -->
-      <section id="obStep3" class="ob-step hidden">
-        <h2 class="ob-title">Full-Body Scan</h2>
-        <div class="zone-grid">
-          <span id="obZoneHead" class="zone-chip">Head</span>
-          <span id="obZoneShoulders" class="zone-chip">Shoulders</span>
-          <span id="obZoneArms" class="zone-chip">Arms</span>
-          <span id="obZoneHips" class="zone-chip">Hips</span>
-          <span id="obZoneKnees" class="zone-chip">Knees</span>
-          <span id="obZoneAnkles" class="zone-chip">Ankles</span>
+      <!-- Step 3: Body & Pose Scan -->
+      <div id="obStep3" class="ob-step hidden">
+        <h2>Step 3: Body &amp; Pose Scan</h2>
+        <p class="muted">Step back so your shoulders, hips, and knees fit clearly in the frame and stay still until the scan finishes.</p>
+        <div class="scan-stage">
+          <video id="obBodyVideo" playsinline muted autoplay class="scan-video mirrored"></video>
+          <canvas id="obBodyCanvas" class="scan-canvas"></canvas>
+          <div id="obBodyPill" class="status-pill">Ready</div>
         </div>
-        <div class="ob-stage ob-stage-tall">
-          <video id="obBodyVideo" playsinline webkit-playsinline muted autoplay class="raw-video"></video>
-          <canvas id="obBodyCanvas"></canvas>
-          <div id="obBodyPill" class="ob-pill">Tap Start Scan</div>
-        </div>
-        <div class="bar-track"><div id="obBodyBarFill" class="bar-fill"></div></div>
-        <p id="obBodyInstructions" class="ob-guide">Step back so your full body from head to ankles fits on screen.</p>
-        <div class="ob-actions">
-          <button id="obBackToFaceBtn" class="btn btn-ghost" type="button">Back</button>
+        <div class="ob-btn-row">
+          <button id="obBackToFaceBtn" class="btn btn-secondary" type="button">Back</button>
           <button id="obStartBodyScanBtn" class="btn btn-primary" type="button">Start Body Scan</button>
         </div>
-      </section>
+        <p id="obBodyHint" class="hint center-text">Hold still once your skeleton turns green.</p>
+      </div>
     </div>
   </div>
 
-  <!-- Video Playback Modal -->
-  <div id="videoModal" class="modal hidden" role="dialog" aria-modal="true">
+  <!-- History Video Playback Modal -->
+  <div id="videoModal" class="modal-backdrop hidden">
     <div class="modal-card">
-      <div class="modal-head">
-        <h3 id="videoModalTitle">Recorded Set</h3>
-        <button id="closeVideoModalBtn" class="icon-btn" type="button" aria-label="Close">✕</button>
+      <div class="modal-header">
+        <strong id="videoModalTitle">Proof Video</strong>
+        <button id="closeVideoModalBtn" class="icon-btn small-icon" type="button" aria-label="Close">✕</button>
       </div>
-      <video id="modalVideoPlayer" controls playsinline></video>
-      <p id="videoModalMeta" class="muted"></p>
-      <div id="videoModalActions" class="modal-actions"></div>
+      <video id="modalVideoPlayer" class="modal-video" controls playsinline webkit-playsinline></video>
+      <div class="modal-footer">
+        <span id="videoModalMeta" class="muted"></span>
+        <div id="videoModalActions" class="proof-actions"></div>
+      </div>
     </div>
   </div>
 
-  <!-- Top Navigation -->
-  <header class="topbar">
-    <button id="brandHomeBtn" class="brand-btn" type="button">Pushup 365</button>
-    <div class="topbar-right">
-      <button id="userChipBtn" class="user-chip" type="button" aria-label="Open Settings">
-        <span id="userChipAvatar" class="avatar avatar-sm"></span>
-        <span id="userChipName">Athlete</span>
-      </button>
-      <div class="menu-wrap">
-        <button id="menuToggleBtn" class="icon-btn" type="button" aria-label="Menu">☰</button>
-        <nav id="dropdownMenu" class="dropdown hidden">
-          <button class="drop-item" data-view="counter" type="button">Counter</button>
-          <button class="drop-item" data-view="history" type="button">
-            History <span id="menuHistoryBadge" class="badge">0</span>
-          </button>
-          <button class="drop-item" data-view="join" type="button">Join Server</button>
-          <button class="drop-item" data-view="friends" type="button">
-            Friends <span id="menuFriendsBadge" class="badge">0</span>
-          </button>
-          <button class="drop-item" data-view="settings" type="button">Settings</button>
-        </nav>
+  <!-- Main App Shell -->
+  <div id="appShell" class="app-shell">
+    <!-- Top Header with Left-Side Dropdown Menu -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="menu-anchor">
+          <button id="menuToggleBtn" class="icon-btn" type="button" aria-label="Open menu" aria-expanded="false">☰</button>
+          <nav id="dropdownMenu" class="dropdown-menu hidden" aria-label="Main navigation">
+            <button class="menu-item active" type="button" data-view="counter">
+              <span>Counter</span>
+            </button>
+            <button class="menu-item" type="button" data-view="history">
+              <span>History</span>
+              <span id="menuHistoryBadge" class="menu-badge">0</span>
+            </button>
+            <button class="menu-item" type="button" data-view="join">
+              <span>Join via Code</span>
+            </button>
+            <button id="menuFriendsBtn" class="menu-item" type="button" data-view="friends">
+              <span>Friends</span>
+              <span id="menuFriendsBadge" class="menu-badge hidden"></span>
+            </button>
+            <div class="menu-divider"></div>
+            <button class="menu-item" type="button" data-view="settings">
+              <span>Settings</span>
+            </button>
+          </nav>
+        </div>
+        <div>
+          <div class="brand-row">
+            <h1>Pushup 365</h1>
+            <span id="seasonBadge" class="badge">2027</span>
+          </div>
+          <p id="dateLabel" class="muted">Loading…</p>
+        </div>
       </div>
-    </div>
-  </header>
-
-  <main class="container">
-    <!-- Minimal Initial Screen: Counter -->
-    <section id="viewCounter" class="view">
-      <div class="stats-mini">
-        <div class="stat-pill"><span class="stat-label">Today</span><strong id="todayCount">0</strong></div>
-        <div class="stat-pill"><span class="stat-label">Set</span><strong id="setCountIdle">0</strong></div>
-        <div class="stat-pill"><span class="stat-label">Year</span><strong id="yearCount">0</strong></div>
+      <div id="userChip" class="user-chip" title="Verified local profile">
+        <span id="userChipName">User</span>
       </div>
+    </header>
 
-      <div id="cameraStage" class="stage">
-        <video id="video" playsinline webkit-playsinline muted autoplay class="raw-video"></video>
-        <canvas id="canvas"></canvas>
-
-        <!-- Clean Idle Overlay (only Tap Start) -->
-        <div id="idleOverlay" class="idle-overlay">
-          <button id="startCamBtn" class="tap-start-btn" type="button">
-            <span class="tap-start-ring"></span>
-            <span class="tap-start-label">Tap Start</span>
-          </button>
+    <!-- VIEW: COUNTER (Default Home) -->
+    <main id="viewCounter" class="view-section">
+      <!-- Daily / Test Progress Card -->
+      <section id="statsCard" class="card stats-card">
+        <div class="hero-metrics">
+          <div>
+            <span id="statsGoalLabel" class="label">TODAY</span>
+            <div class="big-stat"><span id="doneDisplay">0</span> <span class="slash">/</span> <span id="targetDisplay">1</span></div>
+          </div>
+          <div class="right-align">
+            <span class="label">REMAINING</span>
+            <div id="remainingDisplay" class="mid-stat accent">1</div>
+          </div>
         </div>
 
-        <!-- Visible Camera Error Box -->
-        <div id="cameraErrorBox" class="cam-error hidden">
-          <p id="cameraErrorText">Camera unavailable.</p>
-          <button id="cameraErrorRetryBtn" class="btn btn-primary" type="button">Retry Camera</button>
+        <div class="progress-track">
+          <div id="todayProgressFill" class="progress-fill" style="width: 0%"></div>
         </div>
 
-        <!-- Fullscreen HUD -->
-        <div id="fsTopHud" class="fs-hud hidden">
-          <div class="fs-hud-row">
-            <span id="fsHudPhase" class="hud-phase">Face Check</span>
-            <div class="hud-counts">
-              <span class="hud-chip">Set <strong id="fsHudSetReps">0</strong></span>
-              <span class="hud-chip">Today <strong id="fsHudTotal">0</strong></span>
+        <p id="testModeNote" class="test-note hidden">
+          Test reps do not affect your real streak, 2027 total, or Friends server.
+        </p>
+
+        <div id="subMetricsRow" class="sub-metrics">
+          <div class="mini-stat">
+            <span class="label">STREAK</span>
+            <strong><span id="streakDisplay">0</span> days</strong>
+          </div>
+          <div class="mini-stat">
+            <span class="label">2027 TOTAL</span>
+            <strong><span id="yearTotalDisplay">0</span> / 66,795</strong>
+          </div>
+          <div class="mini-stat">
+            <span class="label">YEAR %</span>
+            <strong id="yearPctDisplay">0.0%</strong>
+          </div>
+        </div>
+        <div id="yearProgressTrack" class="progress-track thin">
+          <div id="yearProgressFill" class="progress-fill secondary" style="width: 0%"></div>
+        </div>
+      </section>
+
+      <!-- Camera Counter Section (Expands Fullscreen on Start) -->
+      <section class="card camera-card">
+        <div id="cameraStage" class="stage">
+          <video id="video" playsinline webkit-playsinline muted autoplay class="hidden-video"></video>
+          <canvas id="canvas"></canvas>
+
+          <div id="cameraOverlayHint" class="camera-hint">
+            Tap <strong>Start Camera</strong> for full-screen mode, quick face check, and a <strong>3-2-1</strong> countdown.<br />
+            Works from the front (no knees needed) or side view. Video saves automatically to <strong>History</strong>.
+          </div>
+
+          <!-- Translucent Top Counter HUD (Shown in Fullscreen) -->
+          <div id="fsTopHud" class="fs-top-hud hidden">
+            <div class="fs-hud-glass">
+              <div class="fs-hud-left">
+                <span id="fsHudLabel" class="fs-hud-label">TODAY</span>
+                <div class="fs-hud-main">
+                  <span id="fsHudSetReps" class="fs-set-big">0</span>
+                  <span class="fs-hud-sep">·</span>
+                  <span id="fsHudTotal" class="fs-hud-total">0 / 1</span>
+                </div>
+              </div>
+              <div class="fs-hud-right">
+                <span id="fsHudPhase" class="fs-phase-chip">UP</span>
+                <span id="statusText" class="status-pill inline-pill">Idle</span>
+              </div>
             </div>
           </div>
-          <p id="statusText" class="hud-status">Look straight at the camera</p>
-          <div id="verifyBarWrap" class="bar-track bar-dark">
-            <div id="verifyBarFill" class="bar-fill"></div>
+
+          <!-- Normal-mode status pill when not fullscreen -->
+          <div id="idleStatusPill" class="status-pill">Idle</div>
+
+          <!-- Big Centered 3-2-1 Countdown Overlay -->
+          <div id="countdownOverlay" class="countdown-overlay hidden">
+            <span id="countdownNumber" class="countdown-number">3</span>
           </div>
-          <div id="bodyZoneHud" class="zone-grid hidden">
-            <span id="hzHead" class="zone-chip">Head</span>
-            <span id="hzShoulders" class="zone-chip">Shoulders</span>
-            <span id="hzArms" class="zone-chip">Arms</span>
-            <span id="hzHips" class="zone-chip">Hips</span>
-            <span id="hzKnees" class="zone-chip">Knees</span>
-            <span id="hzAnkles" class="zone-chip">Ankles</span>
+
+          <!-- Big Translucent Blue Rep Number Fade Overlay -->
+          <div id="repFlashWrap" class="rep-flash-wrap" aria-hidden="true">
+            <span id="repFlashNumber" class="rep-flash-number">1</span>
           </div>
-          <button id="retryCheckBtn" class="btn btn-primary btn-sm hidden" type="button">Try Again</button>
-        </div>
 
-        <div id="postureBanner" class="posture-banner hidden"></div>
+          <!-- Live Posture / Verification Guidance Banner -->
+          <div id="postureBanner" class="posture-banner hidden"></div>
 
-        <div id="countdownOverlay" class="countdown-overlay hidden">
-          <span id="countdownNumber">3</span>
-        </div>
-
-        <div id="repFlashOverlay" class="rep-flash hidden">
-          <span id="repFlashNumber">1</span>
-        </div>
-
-        <div id="fsControls" class="fs-controls hidden">
-          <button id="fsFlipBtn" class="ctrl-btn" type="button">Flip</button>
-          <button id="fsSaveBtn" class="ctrl-btn ctrl-save" type="button">Save</button>
-          <button id="fsResetBtn" class="ctrl-btn" type="button">Reset</button>
-          <button id="fsStopBtn" class="ctrl-btn ctrl-stop" type="button">Stop</button>
-        </div>
-      </div>
-
-      <!-- Minimal Saving Bar -->
-      <div class="save-strip">
-        <label class="save-toggle">
-          <input id="autoSaveToggle" type="checkbox" checked />
-          <span id="saveStatusText">Auto-save on · Saves sets to History</span>
-        </label>
-      </div>
-    </section>
-
-    <!-- History View -->
-    <section id="viewHistory" class="view hidden">
-      <div class="view-head">
-        <h2>History</h2>
-        <button id="clearHistoryBtn" class="btn btn-ghost btn-sm" type="button">Clear All</button>
-      </div>
-      <div id="historyList" class="card-list"></div>
-      <p id="historyEmpty" class="empty-state hidden">No saved sets yet.</p>
-    </section>
-
-    <!-- Join Server View -->
-    <section id="viewJoin" class="view hidden">
-      <div class="panel">
-        <h2>Join Server</h2>
-        <p class="muted">Enter a 6-character server code.</p>
-        <div class="inline-row">
-          <input id="joinCodeInput" class="input" type="text" maxlength="8" placeholder="ABC123" />
-          <button id="joinServerBtn" class="btn btn-primary" type="button">Join</button>
-        </div>
-        <p id="joinStatusMsg" class="status-msg"></p>
-      </div>
-
-      <div class="panel">
-        <h2>Create Server</h2>
-        <div class="inline-row">
-          <input id="createServerNameInput" class="input" type="text" maxlength="28" placeholder="Group name" />
-          <button id="createServerBtn" class="btn btn-primary" type="button">Create</button>
-        </div>
-        <p id="createServerMsg" class="status-msg"></p>
-      </div>
-    </section>
-
-    <!-- Friends View -->
-    <section id="viewFriends" class="view hidden">
-      <div class="view-head">
-        <h2>Friends</h2>
-        <button id="refreshFriendsBtn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
-      </div>
-      <div id="friendsServerList" class="card-list"></div>
-      <p id="friendsEmpty" class="empty-state hidden">Join or create a server to see friends.</p>
-    </section>
-
-    <!-- Settings View (NO Firebase URL visible) -->
-    <section id="viewSettings" class="view hidden">
-      <h2>Settings</h2>
-
-      <div class="panel">
-        <h3>Profile Picture</h3>
-        <div class="avatar-row">
-          <span id="settingsAvatarPreview" class="avatar avatar-lg"></span>
-          <div class="avatar-actions">
-            <input id="avatarFileInput" type="file" accept="image/*" class="hidden" />
-            <button id="changeAvatarBtn" class="btn btn-primary btn-sm" type="button">Change Profile Picture</button>
-            <button id="removeAvatarBtn" class="btn btn-ghost btn-sm" type="button">Remove</button>
+          <!-- Fullscreen Bottom Translucent Controls -->
+          <div id="fsControls" class="fs-controls hidden">
+            <button id="fsFlipBtn" class="fs-btn" type="button">Flip</button>
+            <button id="fsSaveBtn" class="fs-btn fs-btn-success" type="button">Save Set</button>
+            <button id="fsResetBtn" class="fs-btn" type="button">Reset</button>
+            <button id="fsStopBtn" class="fs-btn fs-btn-danger" type="button">Stop</button>
           </div>
         </div>
-        <p id="avatarStatus" class="status-msg"></p>
-      </div>
 
-      <div class="panel">
-        <h3>Display Name</h3>
-        <div class="inline-row">
-          <input id="settingsNameInput" class="input" type="text" maxlength="24" />
-          <button id="saveNameBtn" class="btn btn-primary" type="button">Save</button>
+        <div class="live-readouts">
+          <div class="readout">
+            <span class="label">CURRENT SET</span>
+            <strong id="liveSetReps" class="accent">0</strong>
+          </div>
+          <div class="readout">
+            <span class="label">LEFT TO GOAL</span>
+            <strong id="liveLeft">1</strong>
+          </div>
+          <div class="readout">
+            <span class="label">PHASE</span>
+            <strong id="livePhase">UP</strong>
+          </div>
         </div>
-        <p id="settingsNameStatus" class="status-msg"></p>
-      </div>
 
-      <div class="panel">
-        <h3>Daily Goal</h3>
-        <div class="inline-row">
-          <input id="settingsGoalInput" class="input" type="number" min="5" max="1000" />
-          <button id="saveGoalBtn" class="btn btn-primary" type="button">Save</button>
+        <div class="btn-grid four-btns">
+          <button id="startCamBtn" class="btn btn-primary" type="button">Start Camera</button>
+          <button id="flipCamBtn" class="btn btn-secondary" type="button">Flip Cam</button>
+          <button id="saveSetBtn" class="btn btn-success" type="button">Save Set</button>
+          <button id="resetSetBtn" class="btn btn-secondary" type="button">Reset Set</button>
         </div>
-        <p id="settingsGoalStatus" class="status-msg"></p>
-      </div>
+        <button id="proofCardBtn" class="btn btn-secondary full-width mt-8" type="button">Generate Proof Card (PNG)</button>
 
-      <div class="panel">
-        <h3>Account Sync &amp; Scans</h3>
-        <div class="sync-row">
-          <span>Cloud Status</span>
-          <span id="settingsCloudBadge" class="badge badge-lg">Checking...</span>
-        </div>
-        <div class="btn-row">
-          <button id="recalibrateFaceBtn" class="btn btn-ghost" type="button">Rescan Face</button>
-          <button id="recalibrateBodyBtn" class="btn btn-ghost" type="button">Rescan Full Body</button>
-        </div>
-      </div>
+        <div id="noticeBanner" class="notice-banner hidden"></div>
+        <div id="proofResultArea" class="proof-result hidden"></div>
+      </section>
 
-      <div class="panel danger-panel">
-        <button id="resetProfileBtn" class="btn btn-danger btn-block" type="button">Reset Local Profile</button>
+      <!-- Manual Set + Today's Sets -->
+      <section id="setsCard" class="card">
+        <div class="manual-header">
+          <div>
+            <h2 id="setsCardTitle">Today's Sets</h2>
+            <p id="setsCardSubtitle" class="hint-inline hidden">Real logs — untouched by Test Mode</p>
+          </div>
+          <div id="manualEntryWrap" class="manual-entry">
+            <input id="manualRepsInput" type="number" inputmode="numeric" min="1" max="1000" step="1" placeholder="Reps" />
+            <button id="addManualBtn" class="btn btn-secondary small" type="button">+ Manual</button>
+          </div>
+        </div>
+        <ul id="todaySetsList" class="sets-list">
+          <li class="empty-item">No sets logged yet today.</li>
+        </ul>
+      </section>
+
+      <!-- Bottom Test Mode Switcher -->
+      <section id="testModeSection" class="card test-mode-card">
+        <button id="testModeToggleBtn" class="btn btn-test-toggle" type="button">
+          Test Mode (Custom Goal)
+        </button>
+        <p id="testModeDesc" class="hint">
+          Set your own rep count to verify front-view counting, countdown, translucent blue rep fade, auto-recording, and camera stop without changing your 2027 stats.
+        </p>
+
+        <div id="testModeControls" class="test-controls hidden">
+          <div class="test-input-row">
+            <label for="testTargetInput" class="label">TEST TARGET REPS</label>
+            <div class="test-input-group">
+              <input id="testTargetInput" type="number" inputmode="numeric" min="1" max="500" step="1" value="3" />
+              <button id="applyTestTargetBtn" class="btn btn-warning small" type="button">Set Target</button>
+              <button id="resetTestBtn" class="btn btn-secondary small" type="button">Reset Test</button>
+            </div>
+          </div>
+          <div class="quick-targets">
+            <button class="btn btn-secondary small quick-target-btn" type="button" data-target="1">1 rep</button>
+            <button class="btn btn-secondary small quick-target-btn" type="button" data-target="3">3 reps</button>
+            <button class="btn btn-secondary small quick-target-btn" type="button" data-target="5">5 reps</button>
+            <button class="btn btn-secondary small quick-target-btn" type="button" data-target="10">10 reps</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- VIEW: HISTORY (Saved Proof Videos) -->
+    <section id="viewHistory" class="view-section hidden">
+      <div class="card">
+        <div class="section-header">
+          <div>
+            <h2>Video Proof History</h2>
+            <p id="historyStorageInfo" class="muted">0 videos · 0.0 MB on this device</p>
+          </div>
+          <button id="backFromHistoryBtn" class="btn btn-secondary small" type="button">Back</button>
+        </div>
+        <div id="historyList" class="history-list">
+          <p class="empty-item">No video proofs saved yet. Complete a camera set and it will appear here labeled by day and rep count.</p>
+        </div>
+        <p class="hint">
+          Videos are stored locally on this phone in IndexedDB (not sent to any server). Delete older clips anytime to free up space.
+        </p>
       </div>
     </section>
-  </main>
+
+    <!-- VIEW: JOIN VIA CODE -->
+    <section id="viewJoin" class="view-section hidden">
+      <div class="card">
+        <div class="section-header">
+          <div>
+            <h2>Join via Code</h2>
+            <p class="muted">Create or join a 6-character server code to compete with friends.</p>
+          </div>
+          <button id="backFromJoinBtn" class="btn btn-secondary small" type="button">Back</button>
+        </div>
+
+        <div id="syncStatusBox" class="sync-banner hidden"></div>
+
+        <div id="activeServerBox" class="server-active-box hidden">
+          <div>
+            <span class="label">CURRENT SERVER CODE</span>
+            <strong id="activeServerCodeText" class="code-display">------</strong>
+          </div>
+          <div class="proof-actions">
+            <button id="copyServerCodeBtn" class="btn btn-secondary small" type="button">Copy</button>
+            <button id="goToFriendsFromJoinBtn" class="btn btn-primary small" type="button">Friends</button>
+            <button id="leaveServerBtn" class="btn btn-danger-outline small" type="button">Leave</button>
+          </div>
+        </div>
+
+        <div class="join-panel">
+          <label class="label" for="serverCodeInput">6-CHARACTER CODE (LETTERS &amp; NUMBERS ONLY)</label>
+          <input id="serverCodeInput" class="code-input" type="text" maxlength="6" placeholder="ABC123" autocomplete="off" autocapitalize="characters" spellcheck="false" />
+          <div class="join-btn-row">
+            <button id="joinServerBtn" class="btn btn-primary" type="button">Join Server</button>
+            <button id="createServerBtn" class="btn btn-success" type="button">Create New Server</button>
+          </div>
+          <p id="joinFeedback" class="hint"></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW: FRIENDS LEADERBOARD -->
+    <section id="viewFriends" class="view-section hidden">
+      <div class="card">
+        <div class="section-header">
+          <div>
+            <h2>Friends</h2>
+            <p id="friendsSubtitle" class="muted">Daily server progress</p>
+          </div>
+          <div class="proof-actions">
+            <button id="refreshFriendsBtn" class="btn btn-secondary small" type="button">Refresh</button>
+            <button id="backFromFriendsBtn" class="btn btn-secondary small" type="button">Back</button>
+          </div>
+        </div>
+
+        <div id="friendsNoServer" class="empty-box hidden">
+          <p class="muted">You haven't joined a server yet. Enter or create a 6-character code to unlock Friends.</p>
+          <button id="openJoinFromFriendsBtn" class="btn btn-primary small mt-8" type="button">Join via Code</button>
+        </div>
+
+        <div id="friendsContent" class="hidden">
+          <div id="friendsSyncWarn" class="sync-banner hidden"></div>
+          <div class="friends-summary">
+            <span class="label">SERVER <strong id="friendsCodePill">------</strong></span>
+            <strong id="friendsDoneSummary">0 / 0 done today</strong>
+          </div>
+          <div id="friendsList" class="friends-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW: SETTINGS -->
+    <section id="viewSettings" class="view-section hidden">
+      <div class="card">
+        <div class="section-header">
+          <h2>Settings</h2>
+          <button id="backFromSettingsBtn" class="btn btn-secondary small" type="button">Back</button>
+        </div>
+
+        <!-- Sound Toggle -->
+        <div class="setting-row">
+          <div>
+            <strong>Sound Effects</strong>
+            <p class="muted small-text">Play verification tone, countdown ticks, rep chime, and goal-complete sound.</p>
+          </div>
+          <button id="soundToggleBtn" class="btn btn-secondary small" type="button">Sound: ON</button>
+        </div>
+
+        <!-- Profile -->
+        <div class="setting-block">
+          <div class="profile-preview-row">
+            <img id="profileThumbImg" class="profile-thumb hidden" alt="Saved profile face" />
+            <div>
+              <strong id="settingsProfileName">Not enrolled</strong>
+              <p id="settingsDeviceId" class="muted small-text"></p>
+            </div>
+          </div>
+          <button id="rescanProfileBtn" class="btn btn-secondary small mt-8" type="button">Re-scan Name, Face &amp; Body</button>
+          <p class="hint">Re-scanning clears your saved face and body signature on this phone and re-runs onboarding.</p>
+        </div>
+
+        <!-- Live Server Sync URL -->
+        <div class="setting-block">
+          <label class="label" for="dbUrlInput">SERVER SYNC URL (OPTIONAL FIREBASE RTDB)</label>
+          <input id="dbUrlInput" class="text-input mt-6" type="url" placeholder="https://your-project-default-rtdb.firebaseio.com" autocomplete="off" />
+          <div class="proof-actions mt-8">
+            <button id="saveDbUrlBtn" class="btn btn-primary small" type="button">Save URL</button>
+            <button id="clearDbUrlBtn" class="btn btn-secondary small" type="button">Clear</button>
+          </div>
+          <p class="hint">Paste the same free Firebase Realtime Database URL on every friend's phone so 6-character server codes sync live across devices.</p>
+        </div>
+
+        <!-- Backup & Data -->
+        <div class="setting-block">
+          <span class="label">BACKUP &amp; DATA</span>
+          <div class="backup-actions mt-8">
+            <button id="exportBtn" class="btn btn-secondary" type="button">Export JSON</button>
+            <label class="btn btn-secondary file-label">
+              Import JSON
+              <input id="importFileInput" type="file" accept="application/json,.json" hidden />
+            </label>
+            <button id="clearTodayBtn" class="btn btn-danger-outline" type="button">Clear Today</button>
+          </div>
+          <p id="settingsFeedback" class="hint"></p>
+        </div>
+      </div>
+    </section>
+  </div>
 </body>
 </html>
