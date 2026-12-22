@@ -7,37 +7,61 @@
   // ---- Config & Constants ----
   const CHALLENGE_YEAR = 2027;
   const STORAGE_KEY = 'pushup365_v1';
-  const OLD_PROFILE_KEY = 'pushup365_profile_v1';
-  const PROFILE_KEY = 'pushup365_profile_v2';
+  const OLD_PROFILE_KEY_V1 = 'pushup365_profile_v1';
+  const OLD_PROFILE_KEY_V2 = 'pushup365_profile_v2';
+  const PROFILE_KEY = 'pushup365_profile_v3';
   const SETTINGS_KEY = 'pushup365_settings_v3';
   const DEVICE_ID_KEY = 'pushup365_device_id_v1';
   const PRE_SEASON_TARGET = 10;
 
-  // Rep & Posture Thresholds (Front-view knees-free + Side-view)
-  const SIDE_DOWN_ANGLE = 105;
-  const SIDE_UP_ANGLE = 148;
-  const FRONT_DOWN_ANGLE = 114;
-  const FRONT_UP_ANGLE = 136;
-  const MIN_CONF = 0.30;
+  // Rep & Posture Thresholds (Forgiving & smooth: front-view knees-free + side-view)
+  const SIDE_DOWN_ANGLE = 110;
+  const SIDE_UP_ANGLE = 144;
+  const FRONT_DOWN_ANGLE = 118;
+  const FRONT_UP_ANGLE = 132;
+  const MIN_CONF = 0.27;
   const HOLD_FRAMES = 2;
-  const ARM_SWITCH_MARGIN = 0.15;
-  const MIN_REP_INTERVAL_MS = 450;
+  const ARM_SWITCH_MARGIN = 0.20;
+  const MIN_REP_INTERVAL_MS = 420;
   const AUTO_STOP_DELAY_MS = 1200;
-  const POSTURE_GRACE_FRAMES = 8;
-  const MAX_SIDE_TORSO_ANGLE_DEG = 52;
-  const MIN_SIDE_HIP_ANGLE_DEG = 115;
-  const MAX_FRONT_STANDING_RATIO = 1.48; // hipBelowShoulder / shoulderWidth (> ~1.5 is upright standing)
-  const FRONT_SHOULDER_DROP_FACTOR = 0.14;
-  const SIDE_SHOULDER_DROP_FACTOR = 0.12;
+  const POSTURE_GRACE_FRAMES = 14;
+  const MAX_SIDE_TORSO_ANGLE_DEG = 56;
+  const MIN_SIDE_HIP_ANGLE_DEG = 110;
+  const MAX_FRONT_STANDING_RATIO = 1.56; // hipBelowShoulder / shoulderWidth (> ~1.56 is upright standing)
+  const FRONT_SHOULDER_DROP_FACTOR = 0.11;
+  const SIDE_SHOULDER_DROP_FACTOR = 0.10;
   const COUNTDOWN_SECONDS = 3;
 
-  // Upgraded Face Security Thresholds
-  const FACE_ENROLL_STRAIGHT_FRAMES = 6;
+  // Face Feature Dimensions (32x32 roll-aligned canonical patch)
+  const FACE_PATCH_SIZE = 32;
+  const FACE_DOG_DIM = 134;
+  const FACE_LUMA_DIM = 72;
+  const FACE_HOG_DIM = 128;
+  const FACE_LBP_DIM = 144;
+
+  // Forgiving & Smooth Face Enrollment / Verification Thresholds
+  const FACE_ENROLL_STRAIGHT_FRAMES = 5;
   const FACE_ENROLL_TURN_FRAMES = 2;
-  const BODY_ENROLL_FRAMES = 6;
-  const FACE_MATCH_THRESHOLD = 0.70;
-  const FACE_LUMA_MIN_SIM = 0.48;
-  const FACE_MATCH_FRAMES_REQUIRED = 4;
+  const FACE_ENROLL_ANGLE_FRAMES = 2;
+  const FACE_MAX_CONSEC_SKIPS = 4;
+  const FACE_BLUR_MIN_ENROLL = 28;
+  const FACE_BLUR_MIN_LIVE = 12;
+  const FACE_LUMA_MIN = 20;
+  const FACE_LUMA_MAX = 244;
+  const FACE_CONTRAST_MIN = 7;
+  const FACE_MATCH_THRESHOLD = 0.63;
+  const FACE_MATCH_THRESHOLD_MIN = 0.56;
+  const FACE_STRONG_BONUS = 0.14;
+  const FACE_WINDOW_SIZE = 5;
+  const FACE_WINDOW_PASSES = 3;
+  const FACE_STRONG_CONSECUTIVE = 2;
+  const FACE_MISSING_RESET_MS = 1800;
+
+  // Forgiving & Smooth Body Enrollment / Consistency Thresholds
+  const BODY_ENROLL_FRAMES = 5;
+  const BODY_ENROLL_OUTLIER_TOL = 0.36;
+  const BODY_ENROLL_UPPER_FALLBACK_MS = 4500;
+  const BODY_MISMATCH_LIMIT = 14;
 
   const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
   const SERVER_CODE_RE = /^[A-Z0-9]{6}$/;
@@ -60,6 +84,75 @@
     ['right_hip', 'right_knee'],
     ['right_knee', 'right_ankle']
   ];
+
+  // Precomputed elliptical face masks (matches 32x32 canonical patch and 12x12 coarse luma grid)
+  const FACE_MASK_32 = new Uint8Array(FACE_PATCH_SIZE * FACE_PATCH_SIZE);
+  for (let y = 0; y < FACE_PATCH_SIZE; y += 1) {
+    for (let x = 0; x < FACE_PATCH_SIZE; x += 1) {
+      const dx = (x - 15.5) / 11.8;
+      const dy = (y - 15.8) / 13.8;
+      FACE_MASK_32[y * FACE_PATCH_SIZE + x] = (dx * dx + dy * dy <= 1.0) ? 1 : 0;
+    }
+  }
+
+  const FACE_MASK_12 = new Uint8Array(144);
+  for (let y = 0; y < 12; y += 1) {
+    for (let x = 0; x < 12; x += 1) {
+      const dx = (x - 5.5) / 4.5;
+      const dy = (y - 5.8) / 5.2;
+      FACE_MASK_12[y * 12 + x] = (dx * dx + dy * dy <= 1.0) ? 1 : 0;
+    }
+  }
+
+  const DOG_CELL_MASK = new Uint8Array(256);
+  for (let by = 0; by < 16; by += 1) {
+    for (let bx = 0; bx < 16; bx += 1) {
+      let c = 0;
+      for (let dy = 0; dy < 2; dy += 1) {
+        for (let dx = 0; dx < 2; dx += 1) {
+          c += FACE_MASK_32[(by * 2 + dy) * FACE_PATCH_SIZE + (bx * 2 + dx)];
+        }
+      }
+      DOG_CELL_MASK[by * 16 + bx] = c >= 2 ? 1 : 0;
+    }
+  }
+
+  // Reusable scratch buffers for fast DoG blur
+  const blurTmpBuf = new Float32Array(FACE_PATCH_SIZE * FACE_PATCH_SIZE);
+
+  // Adaptive velocity-aware keypoint smoother (steady when still, snappy when moving)
+  function createKeypointSmoother() {
+    const map = {};
+    return {
+      reset() {
+        for (const k of Object.keys(map)) delete map[k];
+      },
+      update(rawKeypoints, frameW, frameH) {
+        const now = performance.now();
+        const diag = Math.max(100, Math.hypot(frameW || 640, frameH || 480));
+        const maxJump = Math.max(frameW || 640, frameH || 480) * 0.35;
+        const out = [];
+
+        for (const kp of rawKeypoints) {
+          const prev = map[kp.name];
+          if (!prev || now - prev.ts > 480 || Math.hypot(kp.x - prev.x, kp.y - prev.y) > maxJump) {
+            const fresh = { name: kp.name, x: kp.x, y: kp.y, score: kp.score || 0, ts: now };
+            map[kp.name] = fresh;
+            out.push({ name: fresh.name, x: fresh.x, y: fresh.y, score: fresh.score });
+          } else {
+            const speed = Math.hypot(kp.x - prev.x, kp.y - prev.y) / diag;
+            const alpha = Math.max(0.26, Math.min(0.80, 0.26 + speed * 3.8));
+            prev.x += (kp.x - prev.x) * alpha;
+            prev.y += (kp.y - prev.y) * alpha;
+            prev.score = prev.score * 0.55 + (kp.score || 0) * 0.45;
+            prev.ts = now;
+            out.push({ name: prev.name, x: prev.x, y: prev.y, score: prev.score });
+          }
+        }
+        return out;
+      }
+    };
+  }
 
   // ---- Persistent State ----
   const deviceId = getOrCreateDeviceId();
@@ -94,8 +187,15 @@
   let wakeLock = null;
   let audioCtx = null;
 
+  const mainSmoother = createKeypointSmoother();
   let sessionVerified = false;
-  let verifyMatchFrames = 0;
+  let verifyWindow = [];
+  let verifyStrongStreak = 0;
+  let verifyMissingSince = 0;
+  let verifyTargetProgress = 0;
+  let verifyDisplayProgress = 0;
+  let verifyTone = 'info'; // 'info' | 'ok' | 'warn'
+  let smoothedFaceScore = 0;
   let countdownActive = false;
   let countdownDone = false;
   let countdownTimer = null;
@@ -134,6 +234,7 @@
   let modalObjectUrl = null;
 
   // Onboarding state
+  const obSmoother = createKeypointSmoother();
   let obDraftName = '';
   let obDraftFace = null;
   let obDraftFaceThumb = '';
@@ -141,16 +242,41 @@
   let obStream = null;
   let obRafId = null;
   let obScanMode = null; // 'face' | 'body'
-  let obFaceSubPhase = 'straight'; // 'straight' | 'turn'
+  let obFaceSubPhase = 'straight'; // 'straight' | 'turn1' | 'turn2' | 'angle'
   let obFaceBaseYaw = 0;
-  let obTurnFrames = 0;
+  let obFaceBaseDrop = 0;
+  let obFaceBaseEyeDist = 0;
+  let obFaceTurn1RawDir = 0;
+  let obFaceTemplates = [];
+  let obFaceStageStartMs = 0;
+  let obFaceConsecutiveSkips = 0;
+  let obFaceTargetProgress = 0;
+  let obFaceDisplayProgress = 0;
+  let obFaceGuideTone = 'info';
+  let obFaceGuideArrow = null; // 'left' | 'right' | 'down' | null
+  let obBodyStageStartMs = 0;
+  let obBodyConsecutiveSkips = 0;
+  let obBodyTargetProgress = 0;
+  let obBodyDisplayProgress = 0;
   let obSamples = [];
   let obSessionId = 0;
   let obDetecting = false;
 
-  // Reusable hidden canvas for biometric sampling
-  const sampleCanvas = document.createElement('canvas');
-  const sampleCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+  // Dedicated fixed-size canvases for crisp biometric crops & torso histogram (zero resizing GC)
+  const patchCanvas = document.createElement('canvas');
+  patchCanvas.width = FACE_PATCH_SIZE;
+  patchCanvas.height = FACE_PATCH_SIZE;
+  const patchCtx = patchCanvas.getContext('2d', { willReadFrequently: true });
+
+  const thumbCanvas = document.createElement('canvas');
+  thumbCanvas.width = 96;
+  thumbCanvas.height = 96;
+  const thumbCtx = thumbCanvas.getContext('2d');
+
+  const histCanvas = document.createElement('canvas');
+  histCanvas.width = 12;
+  histCanvas.height = 12;
+  const histCtx = histCanvas.getContext('2d', { willReadFrequently: true });
 
   // ---- DOM ----
   const el = {
@@ -375,6 +501,17 @@
     return sanitizeDbUrl(settings.dbUrl || DEFAULT_SERVER_DB_URL);
   }
 
+  function isValidFaceTemplate(tpl) {
+    return Boolean(
+      tpl &&
+      Array.isArray(tpl.dogVec) && tpl.dogVec.length === FACE_DOG_DIM &&
+      Array.isArray(tpl.hogVec) && tpl.hogVec.length === FACE_HOG_DIM &&
+      Array.isArray(tpl.lbpVec) && tpl.lbpVec.length === FACE_LBP_DIM &&
+      Array.isArray(tpl.lumaVec) && tpl.lumaVec.length === FACE_LUMA_DIM &&
+      typeof tpl.noseDropRatio === 'number'
+    );
+  }
+
   function loadProfile() {
     try {
       const raw = localStorage.getItem(PROFILE_KEY);
@@ -382,13 +519,13 @@
         const p = JSON.parse(raw);
         if (
           p &&
-          p.version === 2 &&
+          p.version === 3 &&
           typeof p.name === 'string' &&
           p.name.trim() &&
           p.face &&
-          Array.isArray(p.face.lumaVec) &&
-          p.face.lumaVec.length === 144 &&
-          Array.isArray(p.face.gradVec) &&
+          Array.isArray(p.face.templates) &&
+          p.face.templates.length > 0 &&
+          p.face.templates.every(isValidFaceTemplate) &&
           p.body
         ) {
           return p;
@@ -399,13 +536,15 @@
   }
 
   function getOldProfileName() {
-    try {
-      const raw = localStorage.getItem(OLD_PROFILE_KEY);
-      if (raw) {
-        const p = JSON.parse(raw);
-        if (p && typeof p.name === 'string') return p.name.trim();
-      }
-    } catch (_) {}
+    for (const key of [OLD_PROFILE_KEY_V2, OLD_PROFILE_KEY_V1]) {
+      try {
+        const raw = localStorage.getItem(key);
+        if (raw) {
+          const p = JSON.parse(raw);
+          if (p && typeof p.name === 'string' && p.name.trim()) return p.name.trim();
+        }
+      } catch (_) {}
+    }
     return '';
   }
 
@@ -612,6 +751,11 @@
     playTone(880, 140, 85, 'sine', 0.14);
   }
 
+  function playStepChime() {
+    playTone(622.25, 85, 0, 'sine', 0.11);
+    playTone(783.99, 100, 65, 'sine', 0.11);
+  }
+
   function playTickSound(isGo = false) {
     if (isGo) {
       playTone(880, 220, 0, 'triangle', 0.18);
@@ -687,7 +831,7 @@
   function triggerBigRepFlash(repNum) {
     el.repFlashNumber.textContent = String(repNum);
     el.repFlashNumber.classList.remove('animate');
-    void el.repFlashNumber.offsetWidth; // Force reflow so smooth fade restarts cleanly
+    void el.repFlashNumber.offsetWidth;
     el.repFlashNumber.classList.add('animate');
   }
 
@@ -723,7 +867,7 @@
         el.countdownNumber.classList.add('pop');
         playTickSound(false);
         remaining -= 1;
-        countdownTimer = setTimeout(step, 950);
+        countdownTimer = setTimeout(step, 920);
       } else {
         el.countdownNumber.textContent = 'GO!';
         el.countdownNumber.classList.remove('pop');
@@ -748,7 +892,7 @@
           }
           setStatus(isRecording ? 'REC' : 'Live', isRecording ? 'recording' : 'complete');
           setPostureBanner('Go! Front or side pushups ready', 'ok');
-        }, 550);
+        }, 520);
       }
     };
     step();
@@ -812,7 +956,7 @@
     if (viewName === 'counter') renderStats();
   }
 
-  // ---- Stronger Biometric Helpers (12x12 Face Luma + Edge Gradients + Liveness) ----
+  // ---- Math & Vector Helpers ----
   function dist(a, b) {
     return Math.hypot(a.x - b.x, a.y - b.y);
   }
@@ -827,6 +971,10 @@
     if (magBA < 1e-6 || magBC < 1e-6) return 180;
     const cos = Math.max(-1, Math.min(1, (baX * bcX + baY * bcY) / (magBA * magBC)));
     return (Math.acos(cos) * 180) / Math.PI;
+  }
+
+  function round4(v) {
+    return Math.round(v * 10000) / 10000;
   }
 
   function avgVectors(vectors) {
@@ -844,22 +992,16 @@
     for (let i = 0; i < vec.length; i += 1) mean += vec[i];
     mean /= vec.length;
     let normSq = 0;
-    const centered = vec.map((v) => {
-      const c = v - mean;
+    const out = new Array(vec.length);
+    for (let i = 0; i < vec.length; i += 1) {
+      const c = vec[i] - mean;
+      out[i] = c;
       normSq += c * c;
-      return c;
-    });
+    }
     const norm = Math.sqrt(normSq);
-    if (norm < 1e-5) return centered.map(() => 0);
-    return centered.map((v) => v / norm);
-  }
-
-  function normalizeUnit(vec) {
-    let normSq = 0;
-    for (let i = 0; i < vec.length; i += 1) normSq += vec[i] * vec[i];
-    const norm = Math.sqrt(normSq);
-    if (norm < 1e-5) return vec.map(() => 0);
-    return vec.map((v) => v / norm);
+    if (norm < 1e-6) return out.map(() => 0);
+    for (let i = 0; i < out.length; i += 1) out[i] /= norm;
+    return out;
   }
 
   function dotProduct(a, b) {
@@ -879,145 +1021,422 @@
     return Boolean(kp && (kp.score || 0) >= conf);
   }
 
-  function extractFaceSample(videoEl, keypoints, allowTurnedYaw = false) {
-    if (!videoEl.videoWidth || !videoEl.videoHeight) return { ok: false, reason: 'Waiting for camera…' };
+  // Separable clamped box blur for fast illumination-invariant DoG filtering
+  function boxBlurSep(src, out, w, h, r) {
+    for (let y = 0; y < h; y += 1) {
+      const row = y * w;
+      for (let x = 0; x < w; x += 1) {
+        const x0 = x - r > 0 ? x - r : 0;
+        const x1 = x + r < w - 1 ? x + r : w - 1;
+        let sum = 0;
+        for (let ix = x0; ix <= x1; ix += 1) sum += src[row + ix];
+        blurTmpBuf[row + x] = sum / (x1 - x0 + 1);
+      }
+    }
+    for (let y = 0; y < h; y += 1) {
+      const y0 = y - r > 0 ? y - r : 0;
+      const y1 = y + r < h - 1 ? y + r : h - 1;
+      const denom = y1 - y0 + 1;
+      for (let x = 0; x < w; x += 1) {
+        let sum = 0;
+        for (let iy = y0; iy <= y1; iy += 1) sum += blurTmpBuf[iy * w + x];
+        out[y * w + x] = sum / denom;
+      }
+    }
+  }
+
+  function computeLaplacianVariance(gray, w, h, mask) {
+    let sum = 0;
+    let sumSq = 0;
+    let count = 0;
+    for (let y = 1; y < h - 1; y += 1) {
+      const row = y * w;
+      for (let x = 1; x < w - 1; x += 1) {
+        const idx = row + x;
+        if (!mask[idx]) continue;
+        const lap = gray[idx - 1] + gray[idx + 1] + gray[idx - w] + gray[idx + w] - 4 * gray[idx];
+        sum += lap;
+        sumSq += lap * lap;
+        count += 1;
+      }
+    }
+    if (count < 16) return 0;
+    const mean = sum / count;
+    return (sumSq / count) - mean * mean;
+  }
+
+  // ---- Roll-Aligned Canonical 32x32 Face Biometrics (Shadow-Resistant & Forgiving) ----
+  function extractFaceSample(videoEl, keypoints, opts = {}) {
+    const allowTurnedYaw = Boolean(opts.allowTurnedYaw);
+    const maxRollDeg = typeof opts.maxRollDeg === 'number' ? opts.maxRollDeg : 48;
+    const blurMin = typeof opts.blurMin === 'number' ? opts.blurMin : FACE_BLUR_MIN_LIVE;
+    const checkCenter = Boolean(opts.checkCenter);
+    const generateThumb = Boolean(opts.generateThumb);
+
+    if (!videoEl.videoWidth || !videoEl.videoHeight) {
+      return { ok: false, reason: 'Waiting for camera…' };
+    }
+
     const m = kpMap(keypoints);
     const nose = m.nose;
     const le = m.left_eye;
     const re = m.right_eye;
 
-    if (!isValidKp(nose, 0.42) || !isValidKp(le, 0.42) || !isValidKp(re, 0.42)) {
-      return { ok: false, reason: 'Face not clearly visible' };
+    if (!isValidKp(nose, 0.36) || !isValidKp(le, 0.36) || !isValidKp(re, 0.36)) {
+      return { ok: false, reason: 'Keep your eyes & nose visible' };
     }
 
-    const eyeDist = dist(le, re);
-    if (eyeDist < videoEl.videoWidth * 0.065) {
-      return { ok: false, reason: 'Move closer to camera' };
+    // Order eyes left-to-right in raw image space so roll stays within [-90, +90] deg
+    const imgLeft = le.x <= re.x ? le : re;
+    const imgRight = le.x <= re.x ? re : le;
+    const dxEye = imgRight.x - imgLeft.x;
+    const dyEye = imgRight.y - imgLeft.y;
+    const eyeDist = Math.hypot(dxEye, dyEye);
+
+    const minEyeDist = videoEl.videoWidth * (checkCenter ? 0.056 : 0.048);
+    if (eyeDist < minEyeDist) {
+      return { ok: false, reason: 'Move a little closer to camera' };
+    }
+    if (eyeDist > videoEl.videoWidth * 0.42) {
+      return { ok: false, reason: 'Move slightly back from camera' };
     }
 
-    const midEyeX = (le.x + re.x) / 2;
-    const midEyeY = (le.y + re.y) / 2;
-    const signedYaw = (nose.x - midEyeX) / eyeDist;
+    const roll = Math.atan2(dyEye, dxEye);
+    const rollDeg = (Math.abs(roll) * 180) / Math.PI;
+    if (rollDeg > maxRollDeg) {
+      return { ok: false, reason: 'Straighten your head slightly' };
+    }
+
+    const midEyeX = (imgLeft.x + imgRight.x) * 0.5;
+    const midEyeY = (imgLeft.y + imgRight.y) * 0.5;
+
+    if (checkCenter) {
+      if (
+        midEyeX < videoEl.videoWidth * 0.14 ||
+        midEyeX > videoEl.videoWidth * 0.86 ||
+        midEyeY < videoEl.videoHeight * 0.12 ||
+        midEyeY > videoEl.videoHeight * 0.80
+      ) {
+        return { ok: false, reason: 'Center your face inside the oval' };
+      }
+    }
+
+    // Rotate nose into the canonical eye-axis frame so yaw/drop stay accurate even with head tilt
+    const relNX = nose.x - midEyeX;
+    const relNY = nose.y - midEyeY;
+    const cosR = Math.cos(roll);
+    const sinR = Math.sin(roll);
+    const rotNoseX = cosR * relNX + sinR * relNY;
+    const rotNoseY = -sinR * relNX + cosR * relNY;
+
+    const signedYaw = rotNoseX / eyeDist;
+    const noseDropRatio = rotNoseY / eyeDist;
+
     if (!allowTurnedYaw && Math.abs(signedYaw) > 0.36) {
-      return { ok: false, reason: 'Look straight at camera' };
+      return { ok: false, reason: 'Look gently toward the camera' };
     }
 
-    const boxSize = Math.round(eyeDist * 2.65);
-    const sx = Math.max(0, Math.round(midEyeX - boxSize / 2));
-    const sy = Math.max(0, Math.round(midEyeY - boxSize * 0.38));
-    const sw = Math.min(videoEl.videoWidth - sx, boxSize);
-    const sh = Math.min(videoEl.videoHeight - sy, boxSize);
-    if (sw < 36 || sh < 36) return { ok: false, reason: 'Center face inside oval' };
+    // Warp canonical roll-aligned 32x32 crop (eyes pinned to (9.5, 11.5) & (22.5, 11.5))
+    const scale = 13.0 / eyeDist;
+    patchCtx.setTransform(1, 0, 0, 1, 0, 0);
+    patchCtx.imageSmoothingEnabled = true;
+    try { patchCtx.imageSmoothingQuality = 'high'; } catch (_) {}
+    patchCtx.fillStyle = '#808080';
+    patchCtx.fillRect(0, 0, FACE_PATCH_SIZE, FACE_PATCH_SIZE);
+    patchCtx.translate(16.0, 11.5);
+    patchCtx.scale(scale, scale);
+    patchCtx.rotate(-roll);
+    patchCtx.translate(-midEyeX, -midEyeY);
+    patchCtx.drawImage(videoEl, 0, 0);
+    patchCtx.setTransform(1, 0, 0, 1, 0, 0);
 
-    // 12x12 grayscale image for stronger identity signature + quality check
-    sampleCanvas.width = 12;
-    sampleCanvas.height = 12;
-    sampleCtx.drawImage(videoEl, sx, sy, sw, sh, 0, 0, 12, 12);
-    const px = sampleCtx.getImageData(0, 0, 12, 12).data;
-    const gray = [];
+    const px = patchCtx.getImageData(0, 0, FACE_PATCH_SIZE, FACE_PATCH_SIZE).data;
+    const N = FACE_PATCH_SIZE * FACE_PATCH_SIZE;
+    const gray = new Float32Array(N);
+    const gammaGray = new Float32Array(N);
+
     let sum = 0;
-    for (let i = 0; i < px.length; i += 4) {
-      const g = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
-      gray.push(g);
-      sum += g;
-    }
-    const mean = sum / gray.length;
-    if (mean < 28) return { ok: false, reason: 'Too dark — add light on your face' };
-    if (mean > 236) return { ok: false, reason: 'Too bright — reduce glare' };
+    let sumSq = 0;
+    let leftSum = 0;
+    let rightSum = 0;
+    let maskCount = 0;
+    let halfCount = 0;
 
-    let varSum = 0;
-    for (let i = 0; i < gray.length; i += 1) {
-      const d = gray[i] - mean;
-      varSum += d * d;
-    }
-    const std = Math.sqrt(varSum / gray.length);
-    if (std < 9) return { ok: false, reason: 'Low face contrast — adjust light' };
-
-    const lumaVec = normalizeZeroMean(gray);
-
-    // Compact horizontal + vertical edge-gradient descriptor (6x6 grid of dx, dy magnitudes = 72 dims)
-    const gradRaw = [];
-    for (let gy = 0; gy < 6; gy += 1) {
-      for (let gx = 0; gx < 6; gx += 1) {
-        const y0 = gy * 2;
-        const x0 = gx * 2;
-        const c = gray[y0 * 12 + x0];
-        const rx = gray[y0 * 12 + Math.min(11, x0 + 1)];
-        const dy = gray[Math.min(11, y0 + 1) * 12 + x0];
-        gradRaw.push(rx - c, dy - c);
+    for (let y = 0; y < FACE_PATCH_SIZE; y += 1) {
+      const row = y * FACE_PATCH_SIZE;
+      for (let x = 0; x < FACE_PATCH_SIZE; x += 1) {
+        const idx = row + x;
+        const p = idx * 4;
+        const g = 0.299 * px[p] + 0.587 * px[p + 1] + 0.114 * px[p + 2];
+        gray[idx] = g;
+        const gg = Math.sqrt(Math.max(0, Math.min(1, g / 255))) * 255;
+        gammaGray[idx] = gg;
+        if (FACE_MASK_32[idx]) {
+          sum += g;
+          sumSq += g * g;
+          maskCount += 1;
+          if (x < 16) leftSum += gg;
+          else rightSum += gg;
+          if (x < 16) halfCount += 1;
+        }
       }
     }
-    const gradVec = normalizeUnit(gradRaw);
 
-    // Coarse 3-band RGB signature (lower weight than structure)
-    const bands = new Array(9).fill(0);
-    const counts = [0, 0, 0];
-    for (let y = 0; y < 12; y += 1) {
-      const b = Math.min(2, Math.floor(y / 4));
-      for (let x = 0; x < 12; x += 1) {
-        const idx = (y * 12 + x) * 4;
-        bands[b * 3] += px[idx] / 255;
-        bands[b * 3 + 1] += px[idx + 1] / 255;
-        bands[b * 3 + 2] += px[idx + 2] / 255;
-        counts[b] += 1;
+    const mean = sum / Math.max(1, maskCount);
+    if (mean < FACE_LUMA_MIN) return { ok: false, reason: 'Too dark — add light on your face' };
+    if (mean > FACE_LUMA_MAX) return { ok: false, reason: 'Too bright — turn slightly from glare' };
+
+    const std = Math.sqrt(Math.max(0, sumSq / Math.max(1, maskCount) - mean * mean));
+    if (std < FACE_CONTRAST_MIN) return { ok: false, reason: 'Low face contrast — adjust lighting' };
+
+    const blurVar = computeLaplacianVariance(gray, FACE_PATCH_SIZE, FACE_PATCH_SIZE, FACE_MASK_32);
+    if (blurVar < blurMin) return { ok: false, reason: 'Hold steady — image looks blurry' };
+
+    let lightWarning = '';
+    if (halfCount > 0 && Math.abs((leftSum / halfCount) - (rightSum / halfCount)) > 52) {
+      lightWarning = 'Tip: facing softer light improves accuracy';
+    }
+
+    // Separable DoG normalization (handles side shadows, dim rooms & bright walls)
+    const low = new Float32Array(N);
+    boxBlurSep(gammaGray, low, FACE_PATCH_SIZE, FACE_PATCH_SIZE, 4);
+    const dogRaw = new Float32Array(N);
+    let dSum = 0;
+    let dSq = 0;
+    for (let i = 0; i < N; i += 1) {
+      const d = gammaGray[i] - low[i];
+      dogRaw[i] = d;
+      if (FACE_MASK_32[i]) {
+        dSum += d;
+        dSq += d * d;
       }
     }
-    for (let b = 0; b < 3; b += 1) {
-      bands[b * 3] /= counts[b];
-      bands[b * 3 + 1] /= counts[b];
-      bands[b * 3 + 2] /= counts[b];
+    const dMean = dSum / Math.max(1, maskCount);
+    const dStd = Math.sqrt(Math.max(0, dSq / Math.max(1, maskCount) - dMean * dMean)) + 1e-6;
+    const dogN = new Float32Array(N);
+    for (let i = 0; i < N; i += 1) {
+      dogN[i] = Math.max(-3.0, Math.min(3.0, dogRaw[i] / dStd));
     }
 
-    const noseDropRatio = (nose.y - midEyeY) / eyeDist;
+    // 1) Masked 16x16 downsampled DoG vector (134 dims)
+    const dog16 = [];
+    for (let by = 0; by < 16; by += 1) {
+      for (let bx = 0; bx < 16; bx += 1) {
+        if (!DOG_CELL_MASK[by * 16 + bx]) continue;
+        const y0 = by * 2;
+        const x0 = bx * 2;
+        const v = (
+          dogN[y0 * 32 + x0] +
+          dogN[y0 * 32 + x0 + 1] +
+          dogN[(y0 + 1) * 32 + x0] +
+          dogN[(y0 + 1) * 32 + x0 + 1]
+        ) * 0.25;
+        dog16.push(v);
+      }
+    }
+    const dogVec = normalizeZeroMean(dog16);
+
+    // 2) Masked 12x12 coarse gamma luma vector (72 dims)
+    const luma12 = [];
+    for (let by = 0; by < 12; by += 1) {
+      const y0 = Math.round((by * 32) / 12);
+      const y1 = Math.round(((by + 1) * 32) / 12);
+      for (let bx = 0; bx < 12; bx += 1) {
+        if (!FACE_MASK_12[by * 12 + bx]) continue;
+        const x0 = Math.round((bx * 32) / 12);
+        const x1 = Math.round(((bx + 1) * 32) / 12);
+        let s = 0;
+        let c = 0;
+        for (let y = y0; y < y1; y += 1) {
+          for (let x = x0; x < x1; x += 1) {
+            s += gammaGray[y * 32 + x];
+            c += 1;
+          }
+        }
+        luma12.push(s / Math.max(1, c));
+      }
+    }
+    const lumaVec = normalizeZeroMean(luma12);
+
+    // 3) Signed 4x4x8 orientation HOG on normalized DoG (128 dims)
+    const hogRaw = new Array(FACE_HOG_DIM).fill(0);
+    for (let cy = 0; cy < 4; cy += 1) {
+      for (let cx = 0; cx < 4; cx += 1) {
+        const cellOffset = (cy * 4 + cx) * 8;
+        const bins = new Float32Array(8);
+        for (let y = cy * 8; y < (cy + 1) * 8; y += 1) {
+          for (let x = cx * 8; x < (cx + 1) * 8; x += 1) {
+            if (x === 0 || x === 31 || y === 0 || y === 31) continue;
+            const idx = y * 32 + x;
+            if (!FACE_MASK_32[idx]) continue;
+            const gx = dogN[idx + 1] - dogN[idx - 1];
+            const gy = dogN[idx + 32] - dogN[idx - 32];
+            const mag = Math.hypot(gx, gy);
+            if (mag < 0.08) continue;
+            const pos = ((Math.atan2(gy, gx) + Math.PI) / (2 * Math.PI)) * 8.0;
+            const b0 = Math.floor(pos) & 7;
+            const frac = pos - Math.floor(pos);
+            bins[b0] += mag * (1 - frac);
+            bins[(b0 + 1) & 7] += mag * frac;
+          }
+        }
+        let cNormSq = 0;
+        for (let b = 0; b < 8; b += 1) cNormSq += bins[b] * bins[b];
+        const cNorm = Math.sqrt(cNormSq) + 1e-6;
+        for (let b = 0; b < 8; b += 1) {
+          hogRaw[cellOffset + b] = Math.sqrt(bins[b] / cNorm + 1e-6);
+        }
+      }
+    }
+    const hogVec = normalizeZeroMean(hogRaw);
+
+    // 4) CS-LBP micro-texture on gently smoothed DoG (3x3 overlapping cells x 16 bins = 144 dims)
+    const smDog = new Float32Array(N);
+    boxBlurSep(dogN, smDog, FACE_PATCH_SIZE, FACE_PATCH_SIZE, 1);
+    const lbpMap = new Uint8Array(N);
+    for (let y = 2; y < 30; y += 1) {
+      for (let x = 2; x < 30; x += 1) {
+        let code = 0;
+        if (smDog[(y + 2) * 32 + x] > smDog[(y - 2) * 32 + x] + 0.05) code |= 1;
+        if (smDog[(y + 2) * 32 + (x + 2)] > smDog[(y - 2) * 32 + (x - 2)] + 0.05) code |= 2;
+        if (smDog[y * 32 + (x + 2)] > smDog[y * 32 + (x - 2)] + 0.05) code |= 4;
+        if (smDog[(y - 2) * 32 + (x + 2)] > smDog[(y + 2) * 32 + (x - 2)] + 0.05) code |= 8;
+        lbpMap[y * 32 + x] = code;
+      }
+    }
+    const cellBounds = [[2, 12], [10, 22], [20, 30]];
+    const lbpVec = [];
+    for (const [y0, y1] of cellBounds) {
+      for (const [x0, x1] of cellBounds) {
+        const bins = new Float32Array(16);
+        let total = 0;
+        for (let y = y0; y < y1; y += 1) {
+          for (let x = x0; x < x1; x += 1) {
+            const idx = y * 32 + x;
+            if (!FACE_MASK_32[idx]) continue;
+            bins[lbpMap[idx]] += 1;
+            total += 1;
+          }
+        }
+        const denom = (total + 1e-6) * 9.0;
+        for (let b = 0; b < 16; b += 1) lbpVec.push(bins[b] / denom);
+      }
+    }
+
     let earToEyeRatio = null;
-    if (isValidKp(m.left_ear, 0.35) && isValidKp(m.right_ear, 0.35)) {
+    if (isValidKp(m.left_ear, 0.30) && isValidKp(m.right_ear, 0.30)) {
       earToEyeRatio = dist(m.left_ear, m.right_ear) / eyeDist;
     }
 
-    sampleCanvas.width = 96;
-    sampleCanvas.height = 96;
-    sampleCtx.drawImage(videoEl, sx, sy, sw, sh, 0, 0, 96, 96);
-    const thumb = sampleCanvas.toDataURL('image/jpeg', 0.65);
+    let thumb = '';
+    if (generateThumb) {
+      const thumbScale = 30.0 / eyeDist;
+      thumbCtx.setTransform(1, 0, 0, 1, 0, 0);
+      thumbCtx.fillStyle = '#0f172a';
+      thumbCtx.fillRect(0, 0, 96, 96);
+      thumbCtx.translate(48, 38);
+      thumbCtx.scale(thumbScale, thumbScale);
+      thumbCtx.rotate(-roll);
+      thumbCtx.translate(-midEyeX, -midEyeY);
+      thumbCtx.drawImage(videoEl, 0, 0);
+      thumbCtx.setTransform(1, 0, 0, 1, 0, 0);
+      thumb = thumbCanvas.toDataURL('image/jpeg', 0.68);
+    }
 
     return {
       ok: true,
-      sample: { lumaVec, gradVec, bands, noseDropRatio, earToEyeRatio, signedYaw, thumb }
+      lightWarning,
+      sample: {
+        dogVec,
+        hogVec,
+        lbpVec,
+        lumaVec,
+        noseDropRatio,
+        earToEyeRatio,
+        signedYaw,
+        eyeDist,
+        thumb
+      }
     };
   }
 
-  function compareFaceToProfile(sample, savedFace) {
-    if (!sample || !savedFace) return { total: 0, lumaSim: 0 };
-    const lumaCorr = dotProduct(sample.lumaVec, savedFace.lumaVec);
-    const lumaSim = Math.max(0, Math.min(1, (lumaCorr + 0.05) / 0.92));
-
-    const gradCorr = dotProduct(sample.gradVec, savedFace.gradVec);
-    const gradSim = Math.max(0, Math.min(1, (gradCorr + 0.05) / 0.90));
-
-    const dropDiff = Math.abs(sample.noseDropRatio - savedFace.noseDropRatio);
-    let geomSim = Math.max(0, 1 - dropDiff / 0.55);
-    if (sample.earToEyeRatio !== null && savedFace.earToEyeRatio !== null) {
-      const earDiff = Math.abs(sample.earToEyeRatio - savedFace.earToEyeRatio);
-      const earSim = Math.max(0, 1 - earDiff / 0.95);
-      geomSim = geomSim * 0.55 + earSim * 0.45;
-    }
-
-    let sq = 0;
-    for (let i = 0; i < 9; i += 1) {
-      const d = sample.bands[i] - savedFace.bands[i];
-      sq += d * d;
-    }
-    const colorSim = Math.max(0, 1 - Math.sqrt(sq / 9) / 0.42);
-
-    // Stronger emphasis on structure & edge gradients rather than shirt/skin color alone
-    const total = lumaSim * 0.48 + gradSim * 0.24 + geomSim * 0.18 + colorSim * 0.10;
-    return { total, lumaSim };
+  function buildFaceTemplate(samples, label) {
+    const ears = samples.map((s) => s.earToEyeRatio).filter((v) => typeof v === 'number');
+    return {
+      label,
+      dogVec: normalizeZeroMean(avgVectors(samples.map((s) => s.dogVec))).map(round4),
+      hogVec: normalizeZeroMean(avgVectors(samples.map((s) => s.hogVec))).map(round4),
+      lbpVec: avgVectors(samples.map((s) => s.lbpVec)).map(round4),
+      lumaVec: normalizeZeroMean(avgVectors(samples.map((s) => s.lumaVec))).map(round4),
+      noseDropRatio: round4(samples.reduce((a, b) => a + b.noseDropRatio, 0) / samples.length),
+      earToEyeRatio: ears.length ? round4(ears.reduce((a, b) => a + b, 0) / ears.length) : null
+    };
   }
 
+  function compareFaceToTemplate(sample, tpl) {
+    if (!sample || !tpl) return { total: 0, dogCorr: 0, hogCorr: 0, lbpInter: 0, lumaCorr: 0 };
+
+    const dogCorr = dotProduct(sample.dogVec, tpl.dogVec);
+    const hogCorr = dotProduct(sample.hogVec, tpl.hogVec);
+    const lumaCorr = dotProduct(sample.lumaVec, tpl.lumaVec);
+    let lbpInter = 0;
+    const nLbp = Math.min(sample.lbpVec.length, tpl.lbpVec.length);
+    for (let i = 0; i < nLbp; i += 1) {
+      lbpInter += sample.lbpVec[i] < tpl.lbpVec[i] ? sample.lbpVec[i] : tpl.lbpVec[i];
+    }
+
+    const dogS = Math.max(0, Math.min(1, (dogCorr - 0.25) / 0.67));
+    const hogS = Math.max(0, Math.min(1, (hogCorr - 0.30) / 0.62));
+    const lbpS = Math.max(0, Math.min(1, (lbpInter - 0.32) / 0.55));
+    const lumaS = Math.max(0, Math.min(1, (lumaCorr - 0.20) / 0.70));
+
+    let geomS = Math.max(0, 1 - Math.abs(sample.noseDropRatio - tpl.noseDropRatio) / 0.52);
+    if (sample.earToEyeRatio !== null && tpl.earToEyeRatio !== null) {
+      const earS = Math.max(0, 1 - Math.abs(sample.earToEyeRatio - tpl.earToEyeRatio) / 0.88);
+      geomS = geomS * 0.55 + earS * 0.45;
+    }
+
+    let total = dogS * 0.34 + hogS * 0.22 + lbpS * 0.16 + lumaS * 0.16 + geomS * 0.12;
+    // Gentle structural guard so blank/mismatched textures can't pass via lighting alone
+    if (dogCorr < 0.34 || hogCorr < 0.34 || lumaCorr < 0.22) {
+      total *= 0.74;
+    }
+
+    return { total, dogCorr, hogCorr, lbpInter, lumaCorr };
+  }
+
+  function compareFaceToProfile(sample, savedFace) {
+    if (!sample || !savedFace || !Array.isArray(savedFace.templates) || savedFace.templates.length === 0) {
+      return { total: 0, dogCorr: 0, hogCorr: 0, lumaCorr: 0 };
+    }
+    const results = savedFace.templates.map((tpl) => compareFaceToTemplate(sample, tpl));
+    results.sort((a, b) => b.total - a.total);
+    const best = results[0];
+    const blended = results.length >= 2
+      ? Math.min(1, best.total * 0.88 + results[1].total * 0.12)
+      : best.total;
+    return {
+      total: blended,
+      rawBest: best.total,
+      dogCorr: best.dogCorr,
+      hogCorr: best.hogCorr,
+      lumaCorr: best.lumaCorr
+    };
+  }
+
+  function getFaceMatchThreshold(savedFace) {
+    if (savedFace && typeof savedFace.selfMean === 'number' && savedFace.selfMean < 0.88) {
+      return Math.max(FACE_MATCH_THRESHOLD_MIN, Math.min(FACE_MATCH_THRESHOLD, savedFace.selfMean - 0.24));
+    }
+    return FACE_MATCH_THRESHOLD;
+  }
+
+  // ---- Lighting-Tolerant Torso Histogram (Normalized R/G Chroma + Coarse Luma) ----
   function extractTorsoHistogram(videoEl, keypoints) {
     if (!videoEl.videoWidth || !videoEl.videoHeight) return null;
     const m = kpMap(keypoints);
     const ls = m.left_shoulder, rs = m.right_shoulder, lh = m.left_hip, rh = m.right_hip;
-    if (!isValidKp(ls, 0.3) || !isValidKp(rs, 0.3) || !isValidKp(lh, 0.3) || !isValidKp(rh, 0.3)) return null;
+    if (!isValidKp(ls, 0.28) || !isValidKp(rs, 0.28) || !isValidKp(lh, 0.28) || !isValidKp(rh, 0.28)) return null;
     const minX = Math.min(ls.x, rs.x, lh.x, rh.x);
     const maxX = Math.max(ls.x, rs.x, lh.x, rh.x);
     const minY = Math.min(ls.y, rs.y, lh.y, rh.y);
@@ -1025,21 +1444,25 @@
     const w = maxX - minX, h = maxY - minY;
     if (w < 16 || h < 16) return null;
 
-    const sx = Math.max(0, Math.round(minX + w * 0.2));
+    const sx = Math.max(0, Math.round(minX + w * 0.20));
     const sy = Math.max(0, Math.round(minY + h * 0.15));
-    const sw = Math.min(videoEl.videoWidth - sx, Math.max(8, Math.round(w * 0.6)));
-    const sh = Math.min(videoEl.videoHeight - sy, Math.max(8, Math.round(h * 0.7)));
+    const sw = Math.min(videoEl.videoWidth - sx, Math.max(8, Math.round(w * 0.60)));
+    const sh = Math.min(videoEl.videoHeight - sy, Math.max(8, Math.round(h * 0.70)));
 
-    sampleCanvas.width = 12;
-    sampleCanvas.height = 12;
-    sampleCtx.drawImage(videoEl, sx, sy, sw, sh, 0, 0, 12, 12);
-    const px = sampleCtx.getImageData(0, 0, 12, 12).data;
+    histCtx.drawImage(videoEl, sx, sy, sw, sh, 0, 0, 12, 12);
+    const px = histCtx.getImageData(0, 0, 12, 12).data;
     const bins = new Array(24).fill(0);
     const total = px.length / 4;
+
     for (let i = 0; i < px.length; i += 4) {
-      bins[Math.min(7, px[i] >> 5)] += 1;
-      bins[8 + Math.min(7, px[i + 1] >> 5)] += 1;
-      bins[16 + Math.min(7, px[i + 2] >> 5)] += 1;
+      const r = px[i], g = px[i + 1], b = px[i + 2];
+      const chromaSum = r + g + b + 1;
+      const rn = r / chromaSum;
+      const gn = g / chromaSum;
+      const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 256;
+      bins[Math.min(7, Math.floor(rn * 8))] += 1;
+      bins[8 + Math.min(7, Math.floor(gn * 8))] += 1;
+      bins[16 + Math.min(7, Math.floor(lum * 8))] += 1;
     }
     return bins.map((c) => c / total);
   }
@@ -1051,96 +1474,254 @@
     return inter / 3;
   }
 
-  function extractBodySample(videoEl, keypoints) {
+  // ---- Upgraded View-Aware Body Proportions ----
+  function extractBodySample(keypoints, allowUpperFallback = false) {
     const m = kpMap(keypoints);
-    const req = ['left_shoulder', 'right_shoulder', 'left_hip', 'right_hip', 'left_knee', 'right_knee'];
-    if (!req.every((n) => isValidKp(m[n], 0.35))) {
-      return { ok: false, reason: 'Show shoulders, hips & knees' };
+    const coreReq = ['left_shoulder', 'right_shoulder', 'left_hip', 'right_hip'];
+    if (!coreReq.every((n) => isValidKp(m[n], 0.28))) {
+      return { ok: false, reason: 'Step back to show shoulders & hips' };
     }
 
     const shoulderW = dist(m.left_shoulder, m.right_shoulder);
+    const hipW = dist(m.left_hip, m.right_hip);
     const midS = { x: (m.left_shoulder.x + m.right_shoulder.x) / 2, y: (m.left_shoulder.y + m.right_shoulder.y) / 2 };
     const midH = { x: (m.left_hip.x + m.right_hip.x) / 2, y: (m.left_hip.y + m.right_hip.y) / 2 };
-    const midK = { x: (m.left_knee.x + m.right_knee.x) / 2, y: (m.left_knee.y + m.right_knee.y) / 2 };
-
     const torsoLen = dist(midS, midH);
-    const thighLen = dist(midH, midK);
-    if (torsoLen < 25 || thighLen < 20 || shoulderW < 15) {
+
+    if (torsoLen < 22 || shoulderW < 14) {
       return { ok: false, reason: 'Move back slightly' };
     }
 
+    const hasKnees = isValidKp(m.left_knee, 0.26) && isValidKp(m.right_knee, 0.26);
+    if (!hasKnees && !allowUpperFallback) {
+      return { ok: false, reason: 'Show shoulders, hips & knees' };
+    }
+
     const ratios = {
+      fullBody: hasKnees,
       shoulderToTorso: shoulderW / torsoLen,
-      torsoToThigh: torsoLen / thighLen,
+      hipToShoulder: shoulderW > 12 ? hipW / shoulderW : null,
+      torsoToThigh: null,
       upperToForearm: null,
+      armToTorso: null,
       thighToShin: null
     };
 
-    if (isValidKp(m.left_ankle, 0.35) && isValidKp(m.right_ankle, 0.35)) {
-      const midA = { x: (m.left_ankle.x + m.right_ankle.x) / 2, y: (m.left_ankle.y + m.right_ankle.y) / 2 };
-      const shinLen = dist(midK, midA);
-      if (shinLen > 15) ratios.thighToShin = thighLen / shinLen;
+    if (hasKnees) {
+      const midK = { x: (m.left_knee.x + m.right_knee.x) / 2, y: (m.left_knee.y + m.right_knee.y) / 2 };
+      const thighLen = dist(midH, midK);
+      if (thighLen >= 18) {
+        ratios.torsoToThigh = torsoLen / thighLen;
+        if (isValidKp(m.left_ankle, 0.26) && isValidKp(m.right_ankle, 0.26)) {
+          const midA = { x: (m.left_ankle.x + m.right_ankle.x) / 2, y: (m.left_ankle.y + m.right_ankle.y) / 2 };
+          const shinLen = dist(midK, midA);
+          if (shinLen > 14) ratios.thighToShin = thighLen / shinLen;
+        }
+      }
     }
 
-    const ls = [m.left_shoulder, m.left_elbow, m.left_wrist];
-    const rs = [m.right_shoulder, m.right_elbow, m.right_wrist];
-    if (ls.every((p) => isValidKp(p, 0.35))) {
-      const f = dist(ls[1], ls[2]);
-      if (f > 10) ratios.upperToForearm = dist(ls[0], ls[1]) / f;
-    } else if (rs.every((p) => isValidKp(p, 0.35))) {
-      const f = dist(rs[1], rs[2]);
-      if (f > 10) ratios.upperToForearm = dist(rs[0], rs[1]) / f;
+    // Average both arms when visible for rock-steady upper/forearm and arm/torso ratios
+    const upperToForeVals = [];
+    const armToTorsoVals = [];
+    const armPairs = [
+      [m.left_shoulder, m.left_elbow, m.left_wrist],
+      [m.right_shoulder, m.right_elbow, m.right_wrist]
+    ];
+    for (const [s, e, w] of armPairs) {
+      if (isValidKp(s, 0.30) && isValidKp(e, 0.30) && isValidKp(w, 0.30)) {
+        const u = dist(s, e);
+        const f = dist(e, w);
+        if (u > 10 && f > 10) {
+          upperToForeVals.push(u / f);
+          armToTorsoVals.push((u + f) / torsoLen);
+        }
+      }
+    }
+
+    if (upperToForeVals.length === 0 && !hasKnees) {
+      return { ok: false, reason: 'Show your knees or full arms' };
+    }
+
+    if (upperToForeVals.length > 0) {
+      ratios.upperToForearm = upperToForeVals.reduce((a, b) => a + b, 0) / upperToForeVals.length;
+      ratios.armToTorso = armToTorsoVals.reduce((a, b) => a + b, 0) / armToTorsoVals.length;
     }
 
     return { ok: true, sample: ratios };
   }
 
-  function checkLiveBodyConsistency(keypoints) {
+  function checkLiveBodyConsistency(keypoints, postureMode) {
     if (!profile || !profile.body) return true;
     const m = kpMap(keypoints);
-    let checks = 0, passed = 0;
+    let checks = 0;
+    let passed = 0;
 
     const best = pickBestArm(keypoints);
     if (best && profile.body.upperToForearm) {
       const upper = dist(best.points[0], best.points[1]);
       const fore = dist(best.points[1], best.points[2]);
+      const angle = computeAngle(best.points[0], best.points[1], best.points[2]);
       if (fore > 12 && upper > 12) {
-        const err = Math.abs((upper / fore) - profile.body.upperToForearm) / profile.body.upperToForearm;
+        if (postureMode === 'side') {
+          const err = Math.abs((upper / fore) - profile.body.upperToForearm) / profile.body.upperToForearm;
+          checks += 1;
+          if (err <= 0.62) passed += 1;
+
+          // Sagittal arm-to-torso ratio when hip is clearly visible
+          const hip = best.side === 'L' ? m.left_hip : m.right_hip;
+          if (profile.body.armToTorso && isValidKp(hip, 0.35)) {
+            const torsoLen = dist(best.points[0], hip);
+            if (torsoLen > 18) {
+              const tErr = Math.abs(((upper + fore) / torsoLen) - profile.body.armToTorso) / profile.body.armToTorso;
+              checks += 1;
+              if (tErr <= 0.58) passed += 1;
+            }
+          }
+        } else if (phase === 'up' && angle >= 128) {
+          // Front view foreshortens sharply when bent, so check generously only near top
+          const err = Math.abs((upper / fore) - profile.body.upperToForearm) / profile.body.upperToForearm;
+          checks += 1;
+          if (err <= 0.72) passed += 1;
+        }
+      }
+    }
+
+    // Front-view shoulder-to-hip ratio (forgiving tolerance)
+    if (
+      postureMode === 'front' &&
+      profile.body.hipToShoulder &&
+      isValidKp(m.left_shoulder, 0.35) && isValidKp(m.right_shoulder, 0.35) &&
+      isValidKp(m.left_hip, 0.35) && isValidKp(m.right_hip, 0.35)
+    ) {
+      const sW = dist(m.left_shoulder, m.right_shoulder);
+      const hW = dist(m.left_hip, m.right_hip);
+      if (sW > 20 && hW > 12) {
+        const err = Math.abs((hW / sW) - profile.body.hipToShoulder) / profile.body.hipToShoulder;
         checks += 1;
         if (err <= 0.55) passed += 1;
       }
     }
 
-    // Only check thigh-to-shin if knees & ankles happen to be visible
-    if (profile.body.thighToShin && isValidKp(m.left_hip, 0.4) && isValidKp(m.left_knee, 0.4) && isValidKp(m.left_ankle, 0.4)) {
-      const thigh = dist(m.left_hip, m.left_knee);
-      const shin = dist(m.left_knee, m.left_ankle);
-      if (shin > 12 && thigh > 12) {
-        const err = Math.abs((thigh / shin) - profile.body.thighToShin) / profile.body.thighToShin;
-        checks += 1;
-        if (err <= 0.48) passed += 1;
+    // Check thigh-to-shin on whichever side has the clearest joints
+    if (profile.body.thighToShin) {
+      const legSides = [
+        [m.left_hip, m.left_knee, m.left_ankle],
+        [m.right_hip, m.right_knee, m.right_ankle]
+      ].filter((tri) => tri.every((kp) => isValidKp(kp, 0.36)));
+      if (legSides.length > 0) {
+        legSides.sort((a, b) => (b[0].score + b[1].score + b[2].score) - (a[0].score + a[1].score + a[2].score));
+        const [h, k, a] = legSides[0];
+        const thigh = dist(h, k);
+        const shin = dist(k, a);
+        if (thigh > 12 && shin > 12) {
+          const err = Math.abs((thigh / shin) - profile.body.thighToShin) / profile.body.thighToShin;
+          checks += 1;
+          if (err <= 0.55) passed += 1;
+        }
       }
     }
 
+    let liveHist = null;
     if (sessionTorsoHist) {
-      const liveHist = extractTorsoHistogram(el.video, keypoints);
+      liveHist = extractTorsoHistogram(el.video, keypoints);
       if (liveHist) {
         checks += 1;
-        if (histogramSimilarity(sessionTorsoHist, liveHist) >= 0.42) passed += 1;
+        if (histogramSimilarity(sessionTorsoHist, liveHist) >= 0.36) passed += 1;
       }
     }
 
     if (checks === 0) return true;
-    return passed >= Math.ceil(checks * 0.5);
+    const ok = passed >= Math.ceil(checks * 0.5);
+
+    // Gently adapt torso histogram on confident matches to stay smooth through gradual lighting drift
+    if (ok && passed === checks && sessionTorsoHist && liveHist) {
+      for (let i = 0; i < sessionTorsoHist.length; i += 1) {
+        sessionTorsoHist[i] = sessionTorsoHist[i] * 0.96 + liveHist[i] * 0.04;
+      }
+    }
+    return ok;
+  }
+
+  // ---- Smooth Face Guide Oval & Progress Arc Overlay ----
+  function drawFaceGuide(targetCtx, width, height, opts = {}) {
+    const progress = Math.max(0, Math.min(1, opts.progress || 0));
+    const tone = opts.tone || 'info'; // 'info' | 'ok' | 'warn'
+    const arrow = opts.arrow || null; // 'left' | 'right' | 'down' | null
+
+    const cx = width * 0.5;
+    const cy = height * 0.45;
+    const rx = Math.min(width, height) * 0.25;
+    const ry = Math.min(width, height) * 0.33;
+
+    const accent = tone === 'ok'
+      ? '#22c55e'
+      : tone === 'warn'
+        ? '#f59e0b'
+        : '#38bdf8';
+
+    targetCtx.save();
+
+    // Base soft oval ring
+    targetCtx.beginPath();
+    targetCtx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    targetCtx.lineWidth = Math.max(3, width * 0.006);
+    targetCtx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+    targetCtx.stroke();
+
+    // Animated progress arc around the oval
+    if (progress > 0.01) {
+      targetCtx.beginPath();
+      targetCtx.ellipse(cx, cy, rx, ry, 0, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * progress);
+      targetCtx.lineWidth = Math.max(5, width * 0.011);
+      targetCtx.lineCap = 'round';
+      targetCtx.strokeStyle = accent;
+      targetCtx.shadowColor = accent;
+      targetCtx.shadowBlur = 10;
+      targetCtx.stroke();
+      targetCtx.shadowBlur = 0;
+    }
+
+    // Subtle mirror-accurate directional arrow hint
+    if (arrow) {
+      const symbol = arrow === 'left' ? '←' : arrow === 'right' ? '→' : '↓';
+      const ax = arrow === 'left' ? cx - rx - Math.min(34, width * 0.07)
+        : arrow === 'right' ? cx + rx + Math.min(34, width * 0.07)
+          : cx;
+      const ay = arrow === 'down' ? cy + ry + Math.min(28, height * 0.06) : cy;
+      targetCtx.fillStyle = accent;
+      targetCtx.font = `800 ${Math.round(Math.min(width, height) * 0.11)}px -apple-system, sans-serif`;
+      targetCtx.textAlign = 'center';
+      targetCtx.textBaseline = 'middle';
+      targetCtx.fillText(symbol, ax, ay);
+    }
+
+    targetCtx.restore();
+  }
+
+  function drawBottomProgressBar(targetCtx, width, height, progress, color = '#22c55e') {
+    const p = Math.max(0, Math.min(1, progress));
+    if (p <= 0.005) return;
+    const barW = Math.min(width * 0.68, 320);
+    const barH = 8;
+    const x = (width - barW) / 2;
+    const y = height - 24;
+    targetCtx.save();
+    targetCtx.fillStyle = 'rgba(15, 23, 42, 0.68)';
+    roundRect(targetCtx, x, y, barW, barH, 4);
+    targetCtx.fill();
+    targetCtx.fillStyle = color;
+    roundRect(targetCtx, x, y, Math.max(8, barW * p), barH, 4);
+    targetCtx.fill();
+    targetCtx.restore();
   }
 
   // ---- Flexible Pushup Posture Validator (Front View w/o Knees + Side View) ----
   function checkPushupPosture(keypoints) {
     const m = kpMap(keypoints);
-    const hasLS = isValidKp(m.left_shoulder, 0.30);
-    const hasRS = isValidKp(m.right_shoulder, 0.30);
-    const hasLH = isValidKp(m.left_hip, 0.35);
-    const hasRH = isValidKp(m.right_hip, 0.35);
+    const hasLS = isValidKp(m.left_shoulder, MIN_CONF);
+    const hasRS = isValidKp(m.right_shoulder, MIN_CONF);
+    const hasLH = isValidKp(m.left_hip, 0.30);
+    const hasRH = isValidKp(m.right_hip, 0.30);
 
     if (!hasLS && !hasRS) {
       return { ok: false, reason: 'Keep your shoulders in view' };
@@ -1157,15 +1738,14 @@
         : (hasLH ? m.left_hip : m.right_hip);
       const torsoAngle = (Math.atan2(Math.abs(midH.y - midS.y), Math.abs(midH.x - midS.x)) * 180) / Math.PI;
       if (torsoAngle <= MAX_SIDE_TORSO_ANGLE_DEG) {
-        // Knees optional: only check hip alignment if knees are clearly seen
         const kneePairs = [
           [m.left_shoulder, m.left_hip, m.left_knee],
           [m.right_shoulder, m.right_hip, m.right_knee]
         ];
         for (const [s, h, k] of kneePairs) {
-          if (isValidKp(s, 0.4) && isValidKp(h, 0.4) && isValidKp(k, 0.45)) {
+          if (isValidKp(s, 0.38) && isValidKp(h, 0.38) && isValidKp(k, 0.42)) {
             if (computeAngle(s, h, k) < MIN_SIDE_HIP_ANGLE_DEG) {
-              return { ok: false, reason: 'Keep your body straight' };
+              return { ok: false, reason: 'Straighten your hips slightly' };
             }
             break;
           }
@@ -1183,7 +1763,7 @@
       }
     }
 
-    // Front view (works cleanly with NO knees and even occluded/cropped hips!)
+    // Front view (works cleanly with NO knees and even cropped hips)
     if (hasLS && hasRS) {
       return { ok: true, mode: 'front', midS, shoulderW: dist(m.left_shoulder, m.right_shoulder) };
     }
@@ -1232,14 +1812,17 @@
 
   function handlePostureLost(reason) {
     postureGraceCount += 1;
-    if (postureGraceCount >= POSTURE_GRACE_FRAMES) {
-      candidateFrames = 0;
-      if (phase === 'down') {
-        phase = 'up';
-        el.livePhase.textContent = 'UP';
-        updateFullscreenHud();
-        resetRepAnchor();
-      }
+    // Soft decay instead of harsh frame-1 reset
+    if (postureGraceCount < POSTURE_GRACE_FRAMES) {
+      candidateFrames = Math.max(0, candidateFrames - 1);
+      return;
+    }
+    candidateFrames = 0;
+    if (phase === 'down') {
+      phase = 'up';
+      el.livePhase.textContent = 'UP';
+      updateFullscreenHud();
+      resetRepAnchor();
     }
     setPostureBanner(reason, '');
   }
@@ -1247,30 +1830,71 @@
   function processMainFrame(keypoints, sessionToken) {
     if (goalStopTriggered || !isRunning || sessionToken !== cameraSessionId) return;
 
-    // Phase A: Stronger Face Check before countdown starts
+    // Phase A: Smooth Forgiving Multi-Template Face Verification
     if (!sessionVerified) {
-      const sampleRes = extractFaceSample(el.video, keypoints, false);
+      const sampleRes = extractFaceSample(el.video, keypoints, {
+        allowTurnedYaw: false,
+        maxRollDeg: 48,
+        blurMin: FACE_BLUR_MIN_LIVE,
+        checkCenter: false,
+        generateThumb: false
+      });
+
       if (!sampleRes.ok) {
-        verifyMatchFrames = 0;
+        if (!verifyMissingSince) verifyMissingSince = performance.now();
+        if (performance.now() - verifyMissingSince > FACE_MISSING_RESET_MS) {
+          verifyWindow = [];
+          verifyStrongStreak = 0;
+          verifyTargetProgress = 0;
+        }
+        verifyTone = 'info';
         setPostureBanner(`Face Check: ${sampleRes.reason}`, '');
         return;
       }
-      const { total, lumaSim } = compareFaceToProfile(sampleRes.sample, profile.face);
-      if (total >= FACE_MATCH_THRESHOLD && lumaSim >= FACE_LUMA_MIN_SIM) {
-        verifyMatchFrames += 1;
-        setPostureBanner(`Verifying ${profile.name}… (${verifyMatchFrames}/${FACE_MATCH_FRAMES_REQUIRED})`, 'ok');
-        if (verifyMatchFrames >= FACE_MATCH_FRAMES_REQUIRED) {
-          sessionVerified = true;
-          sessionTorsoHist = extractTorsoHistogram(el.video, keypoints);
-          bodyMismatchFrames = 0;
-          bodyMismatchActive = false;
-          playVerifiedSound();
-          startCountdownAndUnlock(sessionToken);
-        }
+
+      verifyMissingSince = 0;
+      const match = compareFaceToProfile(sampleRes.sample, profile.face);
+      const threshold = getFaceMatchThreshold(profile.face);
+      smoothedFaceScore = smoothedFaceScore === 0
+        ? match.total
+        : smoothedFaceScore * 0.60 + match.total * 0.40;
+      const pct = Math.round(smoothedFaceScore * 100);
+      const passed = match.total >= threshold;
+      const strong = match.total >= threshold + FACE_STRONG_BONUS;
+
+      verifyWindow.push(passed);
+      if (verifyWindow.length > FACE_WINDOW_SIZE) verifyWindow.shift();
+      const passCount = verifyWindow.filter(Boolean).length;
+      verifyStrongStreak = strong ? verifyStrongStreak + 1 : 0;
+
+      verifyTargetProgress = Math.max(
+        passCount / FACE_WINDOW_PASSES,
+        verifyStrongStreak / FACE_STRONG_CONSECUTIVE
+      );
+      verifyTargetProgress = Math.min(1, verifyTargetProgress);
+
+      if (passCount >= FACE_WINDOW_PASSES || verifyStrongStreak >= FACE_STRONG_CONSECUTIVE) {
+        sessionVerified = true;
+        verifyTargetProgress = 1;
+        verifyTone = 'ok';
+        sessionTorsoHist = extractTorsoHistogram(el.video, keypoints);
+        bodyMismatchFrames = 0;
+        bodyMismatchActive = false;
+        playVerifiedSound();
+        startCountdownAndUnlock(sessionToken);
+      } else if (passed) {
+        verifyTone = 'ok';
+        setStatus('Verifying…', 'warning');
+        setPostureBanner(`Verifying ${profile.name}… ${pct}%${sampleRes.lightWarning ? ' · ' + sampleRes.lightWarning : ''}`, 'ok');
       } else {
-        verifyMatchFrames = 0;
-        setPostureBanner(`Face mismatch — only ${profile.name} can count reps`, 'danger');
-        setStatus('Locked', 'warning');
+        verifyTone = passCount > 0 ? 'info' : 'warn';
+        setStatus('Face Check', 'warning');
+        setPostureBanner(
+          passCount > 0
+            ? `Hold steady to confirm ${profile.name} (${pct}%)`
+            : `Not matching ${profile.name} (${pct}%) — face camera evenly`,
+          passCount > 0 ? '' : 'danger'
+        );
       }
       return;
     }
@@ -1280,28 +1904,28 @@
       return;
     }
 
-    // Phase C: Continuous lightweight identity check
-    if (!checkLiveBodyConsistency(keypoints)) {
+    // Phase C: Posture check first so body consistency knows front vs side mode
+    const posture = checkPushupPosture(keypoints);
+    if (!posture.ok) {
+      handlePostureLost(posture.reason);
+      return;
+    }
+
+    // Phase D: View-aware, lighting-tolerant body consistency (gentle debouncing)
+    if (!checkLiveBodyConsistency(keypoints, posture.mode)) {
       bodyMismatchFrames += 1;
-      if (bodyMismatchFrames >= 7) {
+      if (bodyMismatchFrames >= BODY_MISMATCH_LIMIT) {
         bodyMismatchActive = true;
         candidateFrames = 0;
         setPostureBanner('Different person detected — counting paused', 'danger');
         return;
       }
     } else {
-      bodyMismatchFrames = Math.max(0, bodyMismatchFrames - 1);
+      bodyMismatchFrames = Math.max(0, bodyMismatchFrames - 2);
       if (bodyMismatchActive && bodyMismatchFrames === 0) bodyMismatchActive = false;
       if (!sessionTorsoHist) sessionTorsoHist = extractTorsoHistogram(el.video, keypoints);
     }
     if (bodyMismatchActive) return;
-
-    // Phase D: Front (knees-free) & Side Posture Gate
-    const posture = checkPushupPosture(keypoints);
-    if (!posture.ok) {
-      handlePostureLost(posture.reason);
-      return;
-    }
 
     const best = pickBestArm(keypoints);
     if (!best) {
@@ -1318,8 +1942,8 @@
     const trackedShoulderY = posture.mode === 'front' ? posture.midS.y : shoulder.y;
     const trackedWristY = posture.mode === 'front' ? getStableWristY(keypoints, wrist) : wrist.y;
 
-    // Reject hands clearly raised above shoulder level in the air
-    if (trackedWristY < trackedShoulderY - scale * 0.30) {
+    // Reject hands clearly raised high in the air
+    if (trackedWristY < trackedShoulderY - scale * 0.36) {
       handlePostureLost('Keep your hands planted down');
       return;
     }
@@ -1333,7 +1957,7 @@
       resetRepAnchor();
     } else {
       const rawAngle = computeAngle(shoulder, elbow, wrist);
-      smoothedAngle = smoothedAngle * 0.58 + rawAngle * 0.42;
+      smoothedAngle = smoothedAngle * 0.50 + rawAngle * 0.50;
     }
 
     const downAngleLimit = posture.mode === 'front' ? FRONT_DOWN_ANGLE : SIDE_DOWN_ANGLE;
@@ -1341,16 +1965,14 @@
     const gap = trackedWristY - trackedShoulderY;
 
     if (phase === 'up') {
-      // Keep the highest physical shoulder position in UP phase
       if (upShoulderY === null || trackedShoulderY < upShoulderY) upShoulderY = trackedShoulderY;
       if (upWristY === null) upWristY = trackedWristY;
-      else upWristY = upWristY * 0.86 + trackedWristY * 0.14;
+      else upWristY = upWristY * 0.85 + trackedWristY * 0.15;
       if (upGap === null || gap > upGap) upGap = gap;
 
-      // Hands must start below shoulders at top to stop air waving / laptop gestures
       const dropSoFar = trackedShoulderY - upShoulderY;
-      const compressedFront = posture.mode === 'front' && upGap > scale * 0.18 && gap <= upGap * 0.68 && dropSoFar >= Math.max(8, scale * 0.10);
-      const bentElbow = smoothedAngle <= downAngleLimit && (posture.mode === 'side' || dropSoFar >= Math.max(5, scale * 0.06));
+      const compressedFront = posture.mode === 'front' && upGap > scale * 0.16 && gap <= upGap * 0.72 && dropSoFar >= Math.max(6, scale * 0.08);
+      const bentElbow = smoothedAngle <= downAngleLimit && (posture.mode === 'side' || dropSoFar >= Math.max(4, scale * 0.05));
 
       if (bentElbow || compressedFront) {
         candidateFrames += 1;
@@ -1364,7 +1986,7 @@
           updateFullscreenHud();
         }
       } else {
-        candidateFrames = 0;
+        candidateFrames = Math.max(0, candidateFrames - 1);
       }
     } else if (phase === 'down') {
       const dropSoFar = upShoulderY !== null ? trackedShoulderY - upShoulderY : 0;
@@ -1375,14 +1997,14 @@
       minGapInRep = minGapInRep === null ? gap : Math.min(minGapInRep, gap);
 
       const now = performance.now();
-      const shoulderRoseBack = upShoulderY === null || trackedShoulderY <= upShoulderY + maxShoulderDropInRep * 0.58;
-      const extendedBack = smoothedAngle >= upAngleLimit || (posture.mode === 'front' && upGap !== null && gap >= upGap * 0.82 && shoulderRoseBack);
+      const shoulderRoseBack = upShoulderY === null || trackedShoulderY <= upShoulderY + maxShoulderDropInRep * 0.62;
+      const extendedBack = smoothedAngle >= upAngleLimit || (posture.mode === 'front' && upGap !== null && gap >= upGap * 0.80 && shoulderRoseBack);
 
       if (extendedBack && shoulderRoseBack && now - lastRepTime >= MIN_REP_INTERVAL_MS) {
         candidateFrames += 1;
         if (candidateFrames >= HOLD_FRAMES) {
-          const minDropRequired = Math.max(8, scale * (posture.mode === 'front' ? FRONT_SHOULDER_DROP_FACTOR : SIDE_SHOULDER_DROP_FACTOR));
-          const wristPlantedOk = maxWristDriftInRep <= Math.max(maxShoulderDropInRep * 0.82, scale * 0.24);
+          const minDropRequired = Math.max(7, scale * (posture.mode === 'front' ? FRONT_SHOULDER_DROP_FACTOR : SIDE_SHOULDER_DROP_FACTOR));
+          const wristPlantedOk = maxWristDriftInRep <= Math.max(maxShoulderDropInRep * 0.90, scale * 0.28);
 
           phase = 'up';
           candidateFrames = 0;
@@ -1401,7 +2023,6 @@
             updateLiveLeftReadout();
             updateFullscreenHud();
 
-            // Big translucent blue number fade on screen every completed pushup!
             triggerBigRepFlash(liveSetReps);
             playRepSound(crossedGoal);
 
@@ -1411,12 +2032,18 @@
           } else {
             el.livePhase.textContent = 'UP';
             updateFullscreenHud();
-            setPostureBanner('Rep ignored — drop chest with hands planted', '');
+            if (!wristPlantedOk) {
+              setPostureBanner('Keep hands planted on the floor', '');
+            } else if (maxShoulderDropInRep >= minDropRequired * 0.55) {
+              setPostureBanner('Go a little lower next rep', '');
+            } else {
+              setPostureBanner('Drop chest deeper to count rep', '');
+            }
           }
           resetRepAnchor();
         }
       } else {
-        candidateFrames = 0;
+        candidateFrames = Math.max(0, candidateFrames - 1);
       }
     }
   }
@@ -1461,14 +2088,15 @@
     const m = kpMap(keypoints);
     const sx = (x) => (mirrorFlag ? width - x : x);
     const strokeColor = strokeOverride || (goalStopTriggered || performance.now() < lastRepFlashUntil
-      ? 'rgba(56, 189, 248, 0.9)'
+      ? 'rgba(56, 189, 248, 0.92)'
       : phase === 'down'
-        ? 'rgba(245, 158, 11, 0.78)'
-        : 'rgba(56, 189, 248, 0.62)');
+        ? 'rgba(245, 158, 11, 0.80)'
+        : 'rgba(56, 189, 248, 0.65)');
 
     targetCtx.lineWidth = Math.max(2.5, width * 0.006);
     targetCtx.strokeStyle = strokeColor;
     targetCtx.lineCap = 'round';
+    targetCtx.lineJoin = 'round';
 
     for (const [aName, bName] of SKELETON_EDGES) {
       const a = m[aName];
@@ -1484,7 +2112,7 @@
       if (!isValidKp(kp, MIN_CONF)) continue;
       targetCtx.beginPath();
       targetCtx.arc(sx(kp.x), kp.y, Math.max(4, width * 0.01), 0, Math.PI * 2);
-      targetCtx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+      targetCtx.fillStyle = 'rgba(255, 255, 255, 0.88)';
       targetCtx.fill();
       targetCtx.lineWidth = 1.5;
       targetCtx.strokeStyle = strokeColor;
@@ -1634,9 +2262,16 @@
       renderStats();
     }
 
+    mainSmoother.reset();
     if (!keepVerified) {
       sessionVerified = false;
-      verifyMatchFrames = 0;
+      verifyWindow = [];
+      verifyStrongStreak = 0;
+      verifyMissingSince = 0;
+      verifyTargetProgress = 0;
+      verifyDisplayProgress = 0;
+      verifyTone = 'info';
+      smoothedFaceScore = 0;
       sessionTorsoHist = null;
       bodyMismatchFrames = 0;
       bodyMismatchActive = false;
@@ -1717,6 +2352,13 @@
     isRunning = false;
     countdownDone = false;
     lastKeypoints = [];
+    mainSmoother.reset();
+    verifyWindow = [];
+    verifyStrongStreak = 0;
+    verifyMissingSince = 0;
+    verifyTargetProgress = 0;
+    verifyDisplayProgress = 0;
+    smoothedFaceScore = 0;
 
     if (isRecording) stopRecording(shouldSave, repsToUse);
     if (rafId) {
@@ -1745,13 +2387,24 @@
       const poses = await detector.estimatePoses(el.video, { flipHorizontal: false });
       if (!isRunning || sessionToken !== cameraSessionId || goalStopTriggered) return;
 
-      lastKeypoints = poses[0]?.keypoints || [];
+      const rawKps = poses[0]?.keypoints || [];
       aiErrorCount = 0;
-      if (lastKeypoints.length > 0) {
+      if (rawKps.length > 0) {
+        lastKeypoints = mainSmoother.update(rawKps, el.video.videoWidth, el.video.videoHeight);
         processMainFrame(lastKeypoints, sessionToken);
       } else {
-        verifyMatchFrames = 0;
-        if (countdownDone) handlePostureLost('No body detected in frame');
+        lastKeypoints = [];
+        if (!sessionVerified) {
+          if (!verifyMissingSince) verifyMissingSince = performance.now();
+          if (performance.now() - verifyMissingSince > FACE_MISSING_RESET_MS) {
+            verifyWindow = [];
+            verifyStrongStreak = 0;
+            verifyTargetProgress = 0;
+          }
+          setPostureBanner('Face Check: Move into view', '');
+        } else if (countdownDone) {
+          handlePostureLost('No body detected in frame');
+        }
       }
     } catch (_) {
       if (!isRunning || sessionToken !== cameraSessionId) return;
@@ -1768,7 +2421,7 @@
     }
   }
 
- function compositeRecordingFrame() {
+  function compositeRecordingFrame() {
     if (!recordCanvas || !recordCtx || el.video.readyState < 2) return;
     const w = recordCanvas.width, h = recordCanvas.height;
     recordCtx.fillStyle = '#06090f';
@@ -1796,7 +2449,13 @@
       ctx.drawImage(el.video, 0, 0, el.canvas.width, el.canvas.height);
       ctx.restore();
 
-      if (lastKeypoints.length > 0 && countdownDone) {
+      if (!sessionVerified && detector) {
+        verifyDisplayProgress += (verifyTargetProgress - verifyDisplayProgress) * 0.16;
+        drawFaceGuide(ctx, el.canvas.width, el.canvas.height, {
+          progress: verifyDisplayProgress,
+          tone: verifyTone
+        });
+      } else if (lastKeypoints.length > 0 && (countdownActive || countdownDone)) {
         drawSkeletonOn(ctx, el.canvas.width, el.canvas.height, lastKeypoints, mirror);
       }
 
@@ -2595,7 +3254,7 @@
     }, 'image/png');
   }
 
-  // ---- Upgraded Onboarding (Name -> 2-Part Face Scan w/ Liveness -> Body Scan) ----
+  // ---- Smooth 4-Stage Guided Onboarding (Name -> Multi-Angle Face -> View-Aware Body) ----
   function showOnboarding() {
     if (isRunning) stopCamera(false);
     stopOnboardingCamera();
@@ -2613,6 +3272,14 @@
     el.obStep2.classList.toggle('hidden', step !== 2);
     el.obStep3.classList.toggle('hidden', step !== 3);
 
+    if (step === 2) {
+      el.obFaceInstructions.textContent = 'Center your face in the oval and look straight at the camera.';
+      el.obFacePill.textContent = 'Ready';
+    }
+    if (step === 3) {
+      el.obBodyPill.textContent = 'Ready';
+    }
+
     [el.obDot1, el.obDot2, el.obDot3].forEach((dot, idx) => {
       dot.classList.remove('active', 'done');
       if (idx + 1 < step) dot.classList.add('done');
@@ -2624,7 +3291,15 @@
     obSessionId += 1;
     obScanMode = null;
     obFaceSubPhase = 'straight';
-    obTurnFrames = 0;
+    obFaceConsecutiveSkips = 0;
+    obBodyConsecutiveSkips = 0;
+    obFaceTargetProgress = 0;
+    obFaceDisplayProgress = 0;
+    obBodyTargetProgress = 0;
+    obBodyDisplayProgress = 0;
+    obFaceGuideArrow = null;
+    obFaceGuideTone = 'info';
+    obSmoother.reset();
     if (obRafId) { cancelAnimationFrame(obRafId); obRafId = null; }
     if (obStream) { obStream.getTracks().forEach((t) => t.stop()); obStream = null; }
     el.obFaceVideo.srcObject = null;
@@ -2633,16 +3308,33 @@
     obBodyCtx.clearRect(0, 0, el.obBodyCanvas.width, el.obBodyCanvas.height);
   }
 
-async function startOnboardingScan(mode) {
+  async function startOnboardingScan(mode) {
     initAudio();
     stopOnboardingCamera();
     obScanMode = mode;
     obSamples = [];
+    obFaceTemplates = [];
     obFaceSubPhase = 'straight';
     obFaceBaseYaw = 0;
-    obTurnFrames = 0;
-    const token = ++obSessionId;
+    obFaceBaseDrop = 0;
+    obFaceBaseEyeDist = 0;
+    obFaceTurn1RawDir = 0;
+    obFaceStageStartMs = performance.now();
+    obBodyStageStartMs = performance.now();
+    obFaceConsecutiveSkips = 0;
+    obBodyConsecutiveSkips = 0;
+    obFaceTargetProgress = 0;
+    obFaceDisplayProgress = 0;
+    obBodyTargetProgress = 0;
+    obBodyDisplayProgress = 0;
+    obFaceGuideTone = 'info';
+    obFaceGuideArrow = null;
 
+    if (mode === 'face') {
+      el.obFaceInstructions.textContent = 'Center your face in the oval and look straight at the camera.';
+    }
+
+    const token = ++obSessionId;
     const videoEl = mode === 'face' ? el.obFaceVideo : el.obBodyVideo;
     const canvasEl = mode === 'face' ? el.obFaceCanvas : el.obBodyCanvas;
     const ctxEl = mode === 'face' ? obFaceCtx : obBodyCtx;
@@ -2682,111 +3374,267 @@ async function startOnboardingScan(mode) {
         try {
           const poses = await obDet.estimatePoses(videoEl, { flipHorizontal: false });
           if (token !== obSessionId || !obScanMode) return;
-          const kps = poses[0]?.keypoints || [];
+          const rawKps = poses[0]?.keypoints || [];
+          const kps = rawKps.length > 0 ? obSmoother.update(rawKps, videoEl.videoWidth, videoEl.videoHeight) : [];
           lastObKeypoints = kps;
 
           if (mode === 'face') {
+            const elapsed = performance.now() - obFaceStageStartMs;
+
             if (obFaceSubPhase === 'straight') {
-              const res = extractFaceSample(videoEl, kps, false);
+              const res = extractFaceSample(videoEl, kps, {
+                allowTurnedYaw: false,
+                maxRollDeg: 38,
+                blurMin: FACE_BLUR_MIN_ENROLL,
+                checkCenter: true,
+                generateThumb: true
+              });
               if (res.ok) {
                 if (obSamples.length > 0) {
-                  const prevMean = {
-                    lumaVec: normalizeZeroMean(avgVectors(obSamples.map((x) => x.lumaVec))),
-                    gradVec: normalizeUnit(avgVectors(obSamples.map((x) => x.gradVec))),
-                    bands: avgVectors(obSamples.map((x) => x.bands)),
-                    noseDropRatio: obSamples[0].noseDropRatio,
-                    earToEyeRatio: obSamples[0].earToEyeRatio
-                  };
-                  if (compareFaceToProfile(res.sample, prevMean).total < 0.65) {
-                    obSamples = [];
-                    pillEl.textContent = 'Hold steady';
-                    hintEl.textContent = 'Face changed — stay centered and hold still.';
+                  const prevTpl = buildFaceTemplate(obSamples, 'straight_tmp');
+                  if (compareFaceToTemplate(res.sample, prevTpl).total < 0.56) {
+                    obFaceConsecutiveSkips += 1;
+                    obFaceGuideTone = 'warn';
+                    if (obFaceConsecutiveSkips >= FACE_MAX_CONSEC_SKIPS) {
+                      obSamples = [];
+                      obFaceConsecutiveSkips = 0;
+                      obFaceTargetProgress = 0;
+                      hintEl.textContent = 'Face shifted — hold steady inside the oval.';
+                    } else {
+                      hintEl.textContent = 'Hold still for a quick steady scan…';
+                    }
                     return;
                   }
                 }
+                obFaceConsecutiveSkips = 0;
+                obFaceGuideTone = 'ok';
                 obSamples.push(res.sample);
+                obFaceTargetProgress = 0.40 * (obSamples.length / FACE_ENROLL_STRAIGHT_FRAMES);
                 pillEl.textContent = `Straight ${obSamples.length}/${FACE_ENROLL_STRAIGHT_FRAMES}`;
-                hintEl.textContent = 'Look straight and hold still…';
+                hintEl.textContent = res.lightWarning || 'Hold still — looking great…';
+
                 if (obSamples.length >= FACE_ENROLL_STRAIGHT_FRAMES) {
-                  obDraftFace = {
-                    lumaVec: normalizeZeroMean(avgVectors(obSamples.map((x) => x.lumaVec))),
-                    gradVec: normalizeUnit(avgVectors(obSamples.map((x) => x.gradVec))),
-                    bands: avgVectors(obSamples.map((x) => x.bands)),
-                    noseDropRatio: obSamples.reduce((a, b) => a + b.noseDropRatio, 0) / obSamples.length,
-                    earToEyeRatio: (() => {
-                      const ears = obSamples.map((x) => x.earToEyeRatio).filter((v) => v !== null);
-                      return ears.length ? ears.reduce((a, b) => a + b, 0) / ears.length : null;
-                    })()
-                  };
+                  const straightTpl = buildFaceTemplate(obSamples, 'straight');
+                  const selfScores = obSamples.map((smp) => compareFaceToTemplate(smp, straightTpl).total);
+                  const selfMean = round4(selfScores.reduce((a, b) => a + b, 0) / selfScores.length);
+                  const selfMin = round4(Math.min(...selfScores));
+
+                  obFaceTemplates = [straightTpl];
                   obDraftFaceThumb = obSamples[obSamples.length - 1].thumb;
                   obFaceBaseYaw = obSamples.reduce((a, b) => a + b.signedYaw, 0) / obSamples.length;
-                  obFaceSubPhase = 'turn';
-                  obTurnFrames = 0;
-                  playTone(620, 90, 0, 'sine', 0.12);
-                  pillEl.textContent = 'Turn head';
-                  hintEl.textContent = 'Now turn your head slightly left or right for liveness check.';
-                  el.obFaceInstructions.textContent = 'Liveness check: gently turn your head slightly left or right while staying in the oval.';
+                  obFaceBaseDrop = obSamples.reduce((a, b) => a + b.noseDropRatio, 0) / obSamples.length;
+                  obFaceBaseEyeDist = obSamples.reduce((a, b) => a + b.eyeDist, 0) / obSamples.length;
+                  obDraftFace = {
+                    version: 3,
+                    templates: obFaceTemplates,
+                    baseYaw: round4(obFaceBaseYaw),
+                    selfMean,
+                    selfMin
+                  };
+
+                  obSamples = [];
+                  obFaceSubPhase = 'turn1';
+                  obFaceStageStartMs = performance.now();
+                  obFaceConsecutiveSkips = 0;
+                  obFaceGuideTone = 'info';
+                  obFaceGuideArrow = 'left';
+                  obFaceTargetProgress = 0.40;
+                  playStepChime();
+                  pillEl.textContent = 'Turn slightly';
+                  hintEl.textContent = 'Gently turn your head a little left or right.';
+                  el.obFaceInstructions.textContent = 'Angle 2/4: Turn your head slightly left or right.';
                 }
               } else {
+                obFaceGuideTone = 'info';
                 pillEl.textContent = 'Align face';
                 hintEl.textContent = res.reason;
               }
-            } else {
-              const res = extractFaceSample(videoEl, kps, true);
+            } else if (obFaceSubPhase === 'turn1') {
+              const res = extractFaceSample(videoEl, kps, {
+                allowTurnedYaw: true,
+                maxRollDeg: 45,
+                blurMin: FACE_BLUR_MIN_LIVE,
+                checkCenter: false,
+                generateThumb: false
+              });
               if (res.ok) {
-                const yawDelta = Math.abs(res.sample.signedYaw - obFaceBaseYaw);
-                const stillSimilar = compareFaceToProfile(res.sample, obDraftFace).lumaSim >= 0.30;
-                if (yawDelta >= 0.22 && stillSimilar) {
-                  obTurnFrames += 1;
-                  pillEl.textContent = `Liveness ${obTurnFrames}/${FACE_ENROLL_TURN_FRAMES}`;
-                  hintEl.textContent = 'Hold that angle…';
-                  if (obTurnFrames >= FACE_ENROLL_TURN_FRAMES) {
+                const rawDelta = res.sample.signedYaw - obFaceBaseYaw;
+                const minYaw = elapsed > 5000 ? 0.11 : 0.16;
+                const cmp = compareFaceToTemplate(res.sample, obFaceTemplates[0]);
+                const samePerson = cmp.lumaCorr >= 0.24 || cmp.dogCorr >= 0.28 || cmp.total >= 0.36;
+
+                if (Math.abs(rawDelta) >= minYaw && samePerson) {
+                  if (obSamples.length === 0) obFaceTurn1RawDir = rawDelta >= 0 ? 1 : -1;
+                  obSamples.push(res.sample);
+                  obFaceGuideTone = 'ok';
+                  obFaceTargetProgress = 0.40 + 0.22 * (obSamples.length / FACE_ENROLL_TURN_FRAMES);
+                  pillEl.textContent = `Angle 1 ${obSamples.length}/${FACE_ENROLL_TURN_FRAMES}`;
+                  hintEl.textContent = 'Hold that gentle angle…';
+
+                  if (obSamples.length >= FACE_ENROLL_TURN_FRAMES) {
+                    obFaceTemplates.push(buildFaceTemplate(obSamples, 'turn1'));
+                    obSamples = [];
+                    obFaceSubPhase = 'turn2';
+                    obFaceStageStartMs = performance.now();
+                    obFaceGuideTone = 'info';
+                    // On mirrored selfie canvas, raw +dx appears visually leftward, so opposite turn points right
+                    obFaceGuideArrow = obFaceTurn1RawDir > 0 ? 'right' : 'left';
+                    obFaceTargetProgress = 0.62;
+                    playStepChime();
+                    pillEl.textContent = 'Other side';
+                    hintEl.textContent = obFaceGuideArrow === 'right'
+                      ? 'Nice! Now turn slightly to your right →'
+                      : 'Nice! Now turn slightly to your left ←';
+                    el.obFaceInstructions.textContent = 'Angle 3/4: Gently turn your head the opposite way.';
+                  }
+                } else if (!samePerson) {
+                  obFaceGuideTone = 'warn';
+                  hintEl.textContent = 'Keep the same person inside the oval.';
+                } else {
+                  obFaceGuideTone = 'info';
+                  hintEl.textContent = 'Turn your head gently a bit left or right.';
+                }
+              } else {
+                hintEl.textContent = res.reason;
+              }
+            } else if (obFaceSubPhase === 'turn2') {
+              const res = extractFaceSample(videoEl, kps, {
+                allowTurnedYaw: true,
+                maxRollDeg: 45,
+                blurMin: FACE_BLUR_MIN_LIVE,
+                checkCenter: false,
+                generateThumb: false
+              });
+              if (res.ok) {
+                const rawDelta = res.sample.signedYaw - obFaceBaseYaw;
+                const oppDelta = rawDelta * (-obFaceTurn1RawDir);
+                const minOppYaw = elapsed > 5000 ? 0.08 : 0.13;
+                const autoFallback = elapsed > 9000;
+                const cmp = compareFaceToTemplate(res.sample, obFaceTemplates[0]);
+                const samePerson = cmp.lumaCorr >= 0.24 || cmp.dogCorr >= 0.28 || cmp.total >= 0.36;
+
+                if ((oppDelta >= minOppYaw || autoFallback) && samePerson) {
+                  obSamples.push(res.sample);
+                  obFaceGuideTone = 'ok';
+                  obFaceTargetProgress = 0.62 + 0.22 * (obSamples.length / FACE_ENROLL_TURN_FRAMES);
+                  pillEl.textContent = `Angle 2 ${obSamples.length}/${FACE_ENROLL_TURN_FRAMES}`;
+                  hintEl.textContent = 'Awesome — almost done…';
+
+                  if (obSamples.length >= FACE_ENROLL_TURN_FRAMES) {
+                    obFaceTemplates.push(buildFaceTemplate(obSamples, 'turn2'));
+                    obSamples = [];
+                    obFaceSubPhase = 'angle';
+                    obFaceStageStartMs = performance.now();
+                    obFaceGuideTone = 'info';
+                    obFaceGuideArrow = 'down';
+                    obFaceTargetProgress = 0.84;
+                    playStepChime();
+                    pillEl.textContent = 'Tilt slightly';
+                    hintEl.textContent = 'Tilt chin slightly down (or just hold steady).';
+                    el.obFaceInstructions.textContent = 'Angle 4/4: Tilt slightly down like your pushup view.';
+                  }
+                } else if (!samePerson) {
+                  obFaceGuideTone = 'warn';
+                  hintEl.textContent = 'Stay inside the oval and turn gently.';
+                } else {
+                  obFaceGuideTone = 'info';
+                  hintEl.textContent = obFaceGuideArrow === 'right'
+                    ? 'Turn slightly the other way (→)'
+                    : 'Turn slightly the other way (←)';
+                }
+              } else {
+                hintEl.textContent = res.reason;
+              }
+            } else {
+              // angle sub-phase: slight chin tilt down OR slight distance change OR 3.5s auto-hold fallback
+              const res = extractFaceSample(videoEl, kps, {
+                allowTurnedYaw: true,
+                maxRollDeg: 48,
+                blurMin: FACE_BLUR_MIN_LIVE,
+                checkCenter: false,
+                generateThumb: false
+              });
+              if (res.ok) {
+                const cmp = compareFaceToTemplate(res.sample, obFaceTemplates[0]);
+                const samePerson = cmp.lumaCorr >= 0.25 || cmp.dogCorr >= 0.30 || cmp.total >= 0.38;
+                const dropShift = Math.abs(res.sample.noseDropRatio - obFaceBaseDrop);
+                const distShift = Math.abs(res.sample.eyeDist - obFaceBaseEyeDist) / Math.max(1, obFaceBaseEyeDist);
+                const angleGood = dropShift >= 0.035 || distShift >= 0.08 || elapsed > 3500;
+
+                if (samePerson && angleGood) {
+                  obSamples.push(res.sample);
+                  obFaceGuideTone = 'ok';
+                  obFaceTargetProgress = 0.84 + 0.16 * (obSamples.length / FACE_ENROLL_ANGLE_FRAMES);
+                  pillEl.textContent = `Final ${obSamples.length}/${FACE_ENROLL_ANGLE_FRAMES}`;
+                  hintEl.textContent = 'Saving face profile…';
+
+                  if (obSamples.length >= FACE_ENROLL_ANGLE_FRAMES) {
+                    obFaceTemplates.push(buildFaceTemplate(obSamples, 'angle'));
+                    obDraftFace.templates = obFaceTemplates;
+                    obFaceDisplayProgress = 1;
                     playVerifiedSound();
                     showOnboardingStep(3);
                     return;
                   }
-                } else if (!stillSimilar) {
-                  obTurnFrames = 0;
-                  hintEl.textContent = 'Keep the same person inside the oval and turn gently.';
                 } else {
-                  hintEl.textContent = 'Turn your head a bit more to the left or right.';
+                  hintEl.textContent = samePerson
+                    ? 'Tilt chin slightly down (or just hold steady).'
+                    : 'Keep the same face inside the oval.';
                 }
               } else {
                 hintEl.textContent = res.reason;
               }
             }
           } else {
-            const res = extractBodySample(videoEl, kps);
+            // Body onboarding scan (smooth, forgiving outlier skip, upper-body fallback after 4.5s)
+            const allowUpperFallback = (performance.now() - obBodyStageStartMs) > BODY_ENROLL_UPPER_FALLBACK_MS;
+            const res = extractBodySample(kps, allowUpperFallback);
             lastObBodyOk = res.ok;
+
             if (res.ok) {
               if (obSamples.length > 0) {
-                const refS = obSamples[0].shoulderToTorso;
-                const refT = obSamples[0].torsoToThigh;
-                const diffS = Math.abs(res.sample.shoulderToTorso - refS) / Math.max(0.01, refS);
-                const diffT = Math.abs(res.sample.torsoToThigh - refT) / Math.max(0.01, refT);
-                if (diffS > 0.28 || diffT > 0.28) {
-                  obSamples = [];
-                  pillEl.textContent = 'Hold still';
-                  hintEl.textContent = 'Pose shifted — keep yourself steady in frame.';
+                const ref = obSamples[0];
+                const sDiff = Math.abs(res.sample.shoulderToTorso - ref.shoulderToTorso) / Math.max(0.01, ref.shoulderToTorso);
+                const tDiff = (res.sample.torsoToThigh && ref.torsoToThigh)
+                  ? Math.abs(res.sample.torsoToThigh - ref.torsoToThigh) / Math.max(0.01, ref.torsoToThigh)
+                  : 0;
+
+                if (sDiff > BODY_ENROLL_OUTLIER_TOL || tDiff > BODY_ENROLL_OUTLIER_TOL) {
+                  obBodyConsecutiveSkips += 1;
+                  if (obBodyConsecutiveSkips >= 4) {
+                    obSamples.shift();
+                    obBodyConsecutiveSkips = 0;
+                    obBodyTargetProgress = obSamples.length / BODY_ENROLL_FRAMES;
+                    hintEl.textContent = 'Hold steady in frame for a clean scan…';
+                  }
                   return;
                 }
               }
+
+              obBodyConsecutiveSkips = 0;
               obSamples.push(res.sample);
+              obBodyTargetProgress = obSamples.length / BODY_ENROLL_FRAMES;
               pillEl.textContent = `Scanning ${obSamples.length}/${BODY_ENROLL_FRAMES}`;
-              hintEl.textContent = 'Hold pose…';
+              hintEl.textContent = res.sample.fullBody
+                ? 'Full body locked — hold steady…'
+                : 'Upper body locked — hold steady…';
+
               if (obSamples.length >= BODY_ENROLL_FRAMES) {
                 const avgField = (key) => {
-                  const vals = obSamples.map((x) => x[key]).filter((v) => v !== null);
-                  return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+                  const vals = obSamples.map((x) => x[key]).filter((v) => typeof v === 'number');
+                  return vals.length ? round4(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
                 };
                 obDraftBody = {
+                  fullBody: obSamples.some((x) => x.fullBody),
                   shoulderToTorso: avgField('shoulderToTorso'),
+                  hipToShoulder: avgField('hipToShoulder'),
                   torsoToThigh: avgField('torsoToThigh'),
                   upperToForearm: avgField('upperToForearm'),
+                  armToTorso: avgField('armToTorso'),
                   thighToShin: avgField('thighToShin')
                 };
                 saveProfile({
-                  version: 2,
+                  version: 3,
                   name: obDraftName,
                   face: obDraftFace,
                   faceThumb: obDraftFaceThumb,
@@ -2802,7 +3650,7 @@ async function startOnboardingScan(mode) {
                 return;
               }
             } else {
-              pillEl.textContent = 'Step back';
+              pillEl.textContent = allowUpperFallback ? 'Align body' : 'Step back';
               hintEl.textContent = res.reason;
             }
           }
@@ -2826,15 +3674,26 @@ async function startOnboardingScan(mode) {
           ctxEl.drawImage(videoEl, 0, 0, canvasEl.width, canvasEl.height);
           ctxEl.restore();
 
-          if (mode === 'body' && lastObKeypoints.length > 0) {
-            drawSkeletonOn(
-              ctxEl,
-              canvasEl.width,
-              canvasEl.height,
-              lastObKeypoints,
-              true,
-              lastObBodyOk ? '#22c55e' : '#f59e0b'
-            );
+          if (mode === 'face') {
+            obFaceDisplayProgress += (obFaceTargetProgress - obFaceDisplayProgress) * 0.16;
+            drawFaceGuide(ctxEl, canvasEl.width, canvasEl.height, {
+              progress: obFaceDisplayProgress,
+              tone: obFaceGuideTone,
+              arrow: obFaceGuideArrow
+            });
+          } else {
+            obBodyDisplayProgress += (obBodyTargetProgress - obBodyDisplayProgress) * 0.16;
+            if (lastObKeypoints.length > 0) {
+              drawSkeletonOn(
+                ctxEl,
+                canvasEl.width,
+                canvasEl.height,
+                lastObKeypoints,
+                true,
+                lastObBodyOk ? 'rgba(34, 197, 94, 0.85)' : 'rgba(56, 189, 248, 0.72)'
+              );
+            }
+            drawBottomProgressBar(ctxEl, canvasEl.width, canvasEl.height, obBodyDisplayProgress, '#22c55e');
           }
 
           runObDetection();
@@ -2852,11 +3711,19 @@ async function startOnboardingScan(mode) {
         return;
       }
       obDet = det;
+      if (mode === 'face') {
+        pillEl.textContent = 'Align face';
+        hintEl.textContent = 'Center your face inside the oval.';
+      } else {
+        pillEl.textContent = 'Step back';
+        hintEl.textContent = 'Show shoulders, hips & knees (or hold for upper-body scan).';
+      }
     } catch (err) {
       pillEl.textContent = 'Cam error';
       hintEl.textContent = `Could not open camera (${err.name || err.message}). Allow camera permission and retry.`;
     }
   }
+
   // ---- Shared Action Handlers (Regular & Fullscreen Buttons) ----
   async function handleFlipCamera() {
     if (isStartingCamera) return;
@@ -3068,13 +3935,14 @@ async function startOnboardingScan(mode) {
   });
   el.rescanProfileBtn.addEventListener('click', () => {
     if (!confirm('Re-scan your name, face, and body? Your pushup logs and History videos will NOT be deleted.')) return;
+    const prevName = profile ? profile.name : getOldProfileName();
     localStorage.removeItem(PROFILE_KEY);
     profile = null;
     obDraftName = '';
     obDraftFace = null;
     obDraftFaceThumb = '';
     obDraftBody = null;
-    el.obNameInput.value = '';
+    el.obNameInput.value = prevName || '';
     switchView('counter');
     showOnboarding();
   });
