@@ -1,14 +1,21 @@
 (() => {
   'use strict';
 
-  // If you already added your Firebase Realtime Database URL, paste it back inside the quotes below:
-  const DEFAULT_SERVER_DB_URL = 'https://pushupapp-cc926-default-rtdb.europe-west1.firebasedatabase.app/';
+  // ---- Firebase Config ----
+  // Paste your Firebase Realtime Database URL below (required for online registration & friends sync).
+  const DEFAULT_SERVER_DB_URL = '';
+  // Optional: Paste your Firebase Web API Key below to enable Email + Password Firebase Auth.
+  // Leave blank to register usernames directly in Realtime Database (with a salted SHA-256 recovery PIN).
+  const DEFAULT_FIREBASE_API_KEY = '';
+
+  const FACE_API_MODEL_URL = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model';
 
   // ---- Config & Constants ----
   const CHALLENGE_YEAR = 2027;
   const STORAGE_KEY = 'pushup365_v1';
-  const OLD_PROFILE_KEY = 'pushup365_profile_v1';
-  const PROFILE_KEY = 'pushup365_profile_v2';
+  const OLD_PROFILE_V1_KEY = 'pushup365_profile_v1';
+  const OLD_PROFILE_V2_KEY = 'pushup365_profile_v2';
+  const PROFILE_KEY = 'pushup365_profile_v3';
   const SETTINGS_KEY = 'pushup365_settings_v3';
   const DEVICE_ID_KEY = 'pushup365_device_id_v1';
   const PRE_SEASON_TARGET = 10;
@@ -26,19 +33,27 @@
   const POSTURE_GRACE_FRAMES = 8;
   const MAX_SIDE_TORSO_ANGLE_DEG = 52;
   const MIN_SIDE_HIP_ANGLE_DEG = 115;
-  const MAX_FRONT_STANDING_RATIO = 1.48; // hipBelowShoulder / shoulderWidth (> ~1.5 is upright standing)
+  const MAX_FRONT_STANDING_RATIO = 1.48;
   const FRONT_SHOULDER_DROP_FACTOR = 0.14;
   const SIDE_SHOULDER_DROP_FACTOR = 0.12;
   const COUNTDOWN_SECONDS = 3;
 
-  // Upgraded Face Security Thresholds
-  const FACE_ENROLL_STRAIGHT_FRAMES = 6;
-  const FACE_ENROLL_TURN_FRAMES = 2;
-  const BODY_ENROLL_FRAMES = 6;
-  const FACE_MATCH_THRESHOLD = 0.70;
-  const FACE_LUMA_MIN_SIM = 0.48;
-  const FACE_MATCH_FRAMES_REQUIRED = 4;
+  // Face Verification Thresholds
+  // 128-D face-api Euclidean distance (<= 0.54 is a strong same-person match)
+  const FACE_API_MAX_DIST = 0.54;
+  const FACE_API_ENROLL_STRAIGHT = 2;
+  const FACE_API_ENROLL_TURN = 1;
+  const FACE_API_MATCH_FRAMES = 2;
 
+  // Offline / Fallback MoveNet Face Matching Thresholds
+  const FALLBACK_ENROLL_STRAIGHT = 5;
+  const FALLBACK_ENROLL_TURN = 2;
+  const FALLBACK_MATCH_THRESHOLD = 0.68;
+  const FALLBACK_LUMA_MIN_SIM = 0.45;
+  const FALLBACK_MATCH_FRAMES = 3;
+
+  const BODY_ENROLL_FRAMES = 6;
+  const MAX_AVATAR_BYTES_DATA = 45000;
   const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
   const SERVER_CODE_RE = /^[A-Z0-9]{6}$/;
 
@@ -74,13 +89,19 @@
   let testTarget = 3;
   let testDone = 0;
 
-  // MoveNet / AI
-  let detector = null;
-  let detectorLoading = false;
-  let aiStatus = 'Loading AI…';
-  let aiFallbackTried = false;
-  let aiErrorCount = 0;
-  let aiDisabled = false;
+  // AI Engines (shared promises prevent race conditions!)
+  let poseDetector = null;
+  let poseDetectorPromise = null;
+  let poseStatus = 'Loading AI…';
+  let poseFallbackTried = false;
+  let poseErrorCount = 0;
+  let poseCooldownUntil = 0;
+
+  let faceApiReady = false;
+  let faceApiPromise = null;
+  let faceEngineMode = 'loading'; // 'faceapi' | 'fallback' | 'loading'
+  let lastFaceBox = null;
+  let lastFaceBoxColor = '#f59e0b';
   let lastKeypoints = [];
 
   // Main Camera, Countdown & Verification
@@ -133,11 +154,19 @@
   let lastProofObjectUrl = null;
   let modalObjectUrl = null;
 
-  // Onboarding state
+  // Onboarding draft state
+  let obAuthMode = 'register'; // 'register' | 'login'
+  let obDraftUid = '';
   let obDraftName = '';
-  let obDraftFace = null;
+  let obDraftEmail = '';
+  let obDraftAvatar = '';
+  let obDraftAuth = null; // { idToken, refreshToken, expiresAt } when Firebase Auth API key used
+  let obDraftFirebaseSynced = false;
+  let obDraftFaceDescriptors = [];
+  let obDraftFaceFallback = null;
   let obDraftFaceThumb = '';
   let obDraftBody = null;
+
   let obStream = null;
   let obRafId = null;
   let obScanMode = null; // 'face' | 'body'
@@ -148,7 +177,7 @@
   let obSessionId = 0;
   let obDetecting = false;
 
-  // Reusable hidden canvas for biometric sampling
+  // Reusable hidden canvas for image/biometric sampling
   const sampleCanvas = document.createElement('canvas');
   const sampleCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
 
@@ -161,9 +190,30 @@
     obStep1: document.getElementById('obStep1'),
     obStep2: document.getElementById('obStep2'),
     obStep3: document.getElementById('obStep3'),
+    obStep1Subtitle: document.getElementById('obStep1Subtitle'),
+    obTabRegister: document.getElementById('obTabRegister'),
+    obTabLogin: document.getElementById('obTabLogin'),
+    obAvatarPickerRow: document.getElementById('obAvatarPickerRow'),
+    obAvatarPreview: document.getElementById('obAvatarPreview'),
+    obAvatarPlaceholder: document.getElementById('obAvatarPlaceholder'),
+    obAvatarInput: document.getElementById('obAvatarInput'),
+    obPickAvatarBtn: document.getElementById('obPickAvatarBtn'),
+    obNameWrap: document.getElementById('obNameWrap'),
     obNameInput: document.getElementById('obNameInput'),
+    obEmailWrap: document.getElementById('obEmailWrap'),
+    obEmailInput: document.getElementById('obEmailInput'),
+    obPassLabel: document.getElementById('obPassLabel'),
+    obPassInput: document.getElementById('obPassInput'),
+    obFirebaseDetails: document.getElementById('obFirebaseDetails'),
+    obFbDbUrlInput: document.getElementById('obFbDbUrlInput'),
+    obFbApiKeyInput: document.getElementById('obFbApiKeyInput'),
+    obSaveFbCfgBtn: document.getElementById('obSaveFbCfgBtn'),
+    obFbCfgStatus: document.getElementById('obFbCfgStatus'),
     obStep1Err: document.getElementById('obStep1Err'),
     obNextToFaceBtn: document.getElementById('obNextToFaceBtn'),
+    obSkipFirebaseBtn: document.getElementById('obSkipFirebaseBtn'),
+
+    obFaceEngineTag: document.getElementById('obFaceEngineTag'),
     obFaceVideo: document.getElementById('obFaceVideo'),
     obFaceCanvas: document.getElementById('obFaceCanvas'),
     obFacePill: document.getElementById('obFacePill'),
@@ -189,6 +239,9 @@
     dropdownMenu: document.getElementById('dropdownMenu'),
     menuHistoryBadge: document.getElementById('menuHistoryBadge'),
     menuFriendsBadge: document.getElementById('menuFriendsBadge'),
+    userChip: document.getElementById('userChip'),
+    userChipAvatar: document.getElementById('userChipAvatar'),
+    userChipInitial: document.getElementById('userChipInitial'),
     userChipName: document.getElementById('userChipName'),
 
     viewCounter: document.getElementById('viewCounter'),
@@ -234,6 +287,7 @@
     fsResetBtn: document.getElementById('fsResetBtn'),
     fsStopBtn: document.getElementById('fsStopBtn'),
 
+    autoSaveVideosCheckbox: document.getElementById('autoSaveVideosCheckbox'),
     liveSetReps: document.getElementById('liveSetReps'),
     liveLeft: document.getElementById('liveLeft'),
     livePhase: document.getElementById('livePhase'),
@@ -290,10 +344,18 @@
     backFromSettingsBtn: document.getElementById('backFromSettingsBtn'),
     soundToggleBtn: document.getElementById('soundToggleBtn'),
     profileThumbImg: document.getElementById('profileThumbImg'),
+    profileInitialFallback: document.getElementById('profileInitialFallback'),
     settingsProfileName: document.getElementById('settingsProfileName'),
+    settingsProfileEmail: document.getElementById('settingsProfileEmail'),
     settingsDeviceId: document.getElementById('settingsDeviceId'),
+    changeAvatarBtn: document.getElementById('changeAvatarBtn'),
+    avatarFileInput: document.getElementById('avatarFileInput'),
+    useFacePhotoBtn: document.getElementById('useFacePhotoBtn'),
+    removeAvatarBtn: document.getElementById('removeAvatarBtn'),
     rescanProfileBtn: document.getElementById('rescanProfileBtn'),
+    signOutBtn: document.getElementById('signOutBtn'),
     dbUrlInput: document.getElementById('dbUrlInput'),
+    apiKeyInput: document.getElementById('apiKeyInput'),
     saveDbUrlBtn: document.getElementById('saveDbUrlBtn'),
     clearDbUrlBtn: document.getElementById('clearDbUrlBtn'),
     exportBtn: document.getElementById('exportBtn'),
@@ -306,7 +368,7 @@
   const obFaceCtx = el.obFaceCanvas.getContext('2d');
   const obBodyCtx = el.obBodyCanvas.getContext('2d');
 
-  // ---- Identity & Storage Helpers ----
+  // ---- Identity, Avatar & Storage Helpers ----
   function getOrCreateDeviceId() {
     try {
       let id = localStorage.getItem(DEVICE_ID_KEY);
@@ -318,6 +380,71 @@
       return id;
     } catch (_) {
       return `dev_${Date.now()}`;
+    }
+  }
+
+  function safeAvatarUrl(raw) {
+    if (typeof raw !== 'string' || !raw || raw.length > MAX_AVATAR_BYTES_DATA) return '';
+    if (
+      raw.startsWith('data:image/jpeg;base64,') ||
+      raw.startsWith('data:image/png;base64,') ||
+      raw.startsWith('data:image/webp;base64,')
+    ) {
+      return raw;
+    }
+    return '';
+  }
+
+  function getActiveAvatar(p = profile) {
+    if (!p) return '';
+    return safeAvatarUrl(p.avatar) || safeAvatarUrl(p.faceThumb);
+  }
+
+  function getInitial(name) {
+    const clean = String(name || '').trim();
+    return clean ? clean[0].toUpperCase() : 'U';
+  }
+
+  function renderAvatarNode(imgEl, initialEl, avatarUrl, name) {
+    if (avatarUrl) {
+      imgEl.src = avatarUrl;
+      imgEl.classList.remove('hidden');
+      initialEl.classList.add('hidden');
+    } else {
+      imgEl.removeAttribute('src');
+      imgEl.classList.add('hidden');
+      initialEl.textContent = getInitial(name);
+      initialEl.classList.remove('hidden');
+    }
+  }
+
+  async function processAvatarFile(file) {
+    if (!file || !file.type.startsWith('image/')) {
+      throw new Error('Please choose a valid image file.');
+    }
+    const imgUrl = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const image = new Image();
+        image.onload = () => resolve(image);
+        image.onerror = () => reject(new Error('Could not read that image.'));
+        image.src = imgUrl;
+      });
+      const size = 160;
+      const side = Math.min(img.naturalWidth || img.width, img.naturalHeight || img.height);
+      const sx = Math.round(((img.naturalWidth || img.width) - side) / 2);
+      const sy = Math.round(((img.naturalHeight || img.height) - side) / 2);
+      sampleCanvas.width = size;
+      sampleCanvas.height = size;
+      sampleCtx.clearRect(0, 0, size, size);
+      sampleCtx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+      let dataUrl = sampleCanvas.toDataURL('image/jpeg', 0.78);
+      if (dataUrl.length > MAX_AVATAR_BYTES_DATA) {
+        dataUrl = sampleCanvas.toDataURL('image/jpeg', 0.55);
+      }
+      return dataUrl;
+    } finally {
+      URL.revokeObjectURL(imgUrl);
     }
   }
 
@@ -345,15 +472,23 @@
   }
 
   function loadSettings() {
-    const defaults = { muted: false, serverCode: '', dbUrl: DEFAULT_SERVER_DB_URL };
+    const defaults = {
+      muted: false,
+      autoSaveVideos: true,
+      serverCode: '',
+      dbUrl: DEFAULT_SERVER_DB_URL,
+      firebaseApiKey: DEFAULT_FIREBASE_API_KEY
+    };
     try {
       const raw = localStorage.getItem(SETTINGS_KEY);
       if (raw) {
         const p = JSON.parse(raw);
         return {
           muted: Boolean(p && p.muted),
+          autoSaveVideos: p && typeof p.autoSaveVideos === 'boolean' ? p.autoSaveVideos : true,
           serverCode: (p && typeof p.serverCode === 'string' && SERVER_CODE_RE.test(p.serverCode)) ? p.serverCode : '',
-          dbUrl: (p && typeof p.dbUrl === 'string' && p.dbUrl.startsWith('https://')) ? sanitizeDbUrl(p.dbUrl) : DEFAULT_SERVER_DB_URL
+          dbUrl: (p && typeof p.dbUrl === 'string' && p.dbUrl.startsWith('https://')) ? sanitizeDbUrl(p.dbUrl) : DEFAULT_SERVER_DB_URL,
+          firebaseApiKey: (p && typeof p.firebaseApiKey === 'string' && p.firebaseApiKey.trim()) ? p.firebaseApiKey.trim() : DEFAULT_FIREBASE_API_KEY
         };
       }
     } catch (_) {}
@@ -375,22 +510,22 @@
     return sanitizeDbUrl(settings.dbUrl || DEFAULT_SERVER_DB_URL);
   }
 
+  function getActiveApiKey() {
+    return (settings.firebaseApiKey || DEFAULT_FIREBASE_API_KEY || '').trim();
+  }
+
+  function getUserKey() {
+    return (profile && profile.uid) ? profile.uid : deviceId;
+  }
+
   function loadProfile() {
     try {
       const raw = localStorage.getItem(PROFILE_KEY);
       if (raw) {
         const p = JSON.parse(raw);
-        if (
-          p &&
-          p.version === 2 &&
-          typeof p.name === 'string' &&
-          p.name.trim() &&
-          p.face &&
-          Array.isArray(p.face.lumaVec) &&
-          p.face.lumaVec.length === 144 &&
-          Array.isArray(p.face.gradVec) &&
-          p.body
-        ) {
+        const hasDescriptors = Array.isArray(p?.faceDescriptors) && p.faceDescriptors.length > 0 && Array.isArray(p.faceDescriptors[0]) && p.faceDescriptors[0].length === 128;
+        const hasFallback = p?.face && Array.isArray(p.face.lumaVec) && p.face.lumaVec.length === 144;
+        if (p && p.version === 3 && typeof p.name === 'string' && p.name.trim() && (hasDescriptors || hasFallback) && p.body) {
           return p;
         }
       }
@@ -398,15 +533,19 @@
     return null;
   }
 
-  function getOldProfileName() {
-    try {
-      const raw = localStorage.getItem(OLD_PROFILE_KEY);
-      if (raw) {
-        const p = JSON.parse(raw);
-        if (p && typeof p.name === 'string') return p.name.trim();
-      }
-    } catch (_) {}
-    return '';
+  function getLegacyProfileInfo() {
+    for (const key of [OLD_PROFILE_V2_KEY, OLD_PROFILE_V1_KEY]) {
+      try {
+        const raw = localStorage.getItem(key);
+        if (raw) {
+          const p = JSON.parse(raw);
+          if (p && typeof p.name === 'string' && p.name.trim()) {
+            return { name: p.name.trim(), avatar: safeAvatarUrl(p.faceThumb || '') };
+          }
+        }
+      } catch (_) {}
+    }
+    return { name: '', avatar: '' };
   }
 
   function saveProfile(p) {
@@ -415,6 +554,7 @@
       localStorage.setItem(PROFILE_KEY, JSON.stringify(p));
       return true;
     } catch (_) {
+      showNotice('Could not save profile on device (storage full).', true);
       return false;
     }
   }
@@ -494,6 +634,125 @@
   async function updateHistoryBadge() {
     const items = await listProofVideos();
     el.menuHistoryBadge.textContent = String(items.length);
+  }
+
+  // ---- Firebase Auth & RTDB Helpers ----
+  function slugifyUsername(name) {
+    return name.toLowerCase().trim().replace(/[^a-z0-9_]/g, '').slice(0, 24);
+  }
+
+  async function sha256Hex(text) {
+    const enc = new TextEncoder().encode(text);
+    const buf = await crypto.subtle.digest('SHA-256', enc);
+    return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  function randomHex(len = 16) {
+    const arr = new Uint8Array(len);
+    if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(arr);
+    else for (let i = 0; i < len; i += 1) arr[i] = Math.floor(Math.random() * 256);
+    return Array.from(arr).map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  async function getValidIdToken() {
+    const apiKey = getActiveApiKey();
+    if (!apiKey || !profile || !profile.auth || !profile.auth.refreshToken) return '';
+    if (profile.auth.idToken && profile.auth.expiresAt && Date.now() < profile.auth.expiresAt - 60000) {
+      return profile.auth.idToken;
+    }
+    try {
+      const res = await fetch(`https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(apiKey)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: `grant_type=refresh_token&refresh_token=${encodeURIComponent(profile.auth.refreshToken)}`
+      });
+      if (!res.ok) return '';
+      const j = await res.json();
+      profile.auth = {
+        idToken: j.id_token,
+        refreshToken: j.refresh_token || profile.auth.refreshToken,
+        expiresAt: Date.now() + (Number(j.expires_in) || 3600) * 1000
+      };
+      saveProfile(profile);
+      return profile.auth.idToken;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  async function rtdbFetch(path, options = {}, explicitToken = null) {
+    const dbUrl = getActiveDbUrl();
+    if (!dbUrl) throw new Error('Firebase Database URL is not set.');
+    let token = explicitToken;
+    if (token === null) token = await getValidIdToken();
+    const qs = token ? `?auth=${encodeURIComponent(token)}` : '';
+    const res = await fetch(`${dbUrl}${path}.json${qs}`, {
+      ...options,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(options.headers || {})
+      }
+    });
+    const text = await res.text();
+    let json = null;
+    try { json = text ? JSON.parse(text) : null; } catch (_) {}
+    if (!res.ok) {
+      const detail = (json && json.error) ? (typeof json.error === 'string' ? json.error : json.error.message) : `HTTP ${res.status}`;
+      throw new Error(detail);
+    }
+    return json;
+  }
+
+  function mapFirebaseAuthError(msg) {
+    const m = String(msg || '').toUpperCase();
+    if (m.includes('EMAIL_EXISTS')) return 'That email is already registered. Switch to Sign In.';
+    if (m.includes('INVALID_LOGIN_CREDENTIALS') || m.includes('INVALID_PASSWORD') || m.includes('EMAIL_NOT_FOUND')) {
+      return 'Incorrect email or password.';
+    }
+    if (m.includes('WEAK_PASSWORD')) return 'Password must be at least 6 characters.';
+    if (m.includes('INVALID_EMAIL')) return 'Enter a valid email address.';
+    if (m.includes('OPERATION_NOT_ALLOWED')) return 'Enable Email/Password sign-in in Firebase Console → Authentication.';
+    if (m.includes('API_KEY_INVALID')) return 'Invalid Firebase Web API Key.';
+    return msg || 'Authentication failed.';
+  }
+
+  async function firebaseAuthCall(endpoint, email, password) {
+    const apiKey = getActiveApiKey();
+    const res = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:${endpoint}?key=${encodeURIComponent(apiKey)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password, returnSecureToken: true })
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(mapFirebaseAuthError(json?.error?.message || `HTTP ${res.status}`));
+    }
+    return json;
+  }
+
+  async function syncProfileRecordToFirebase() {
+    if (!profile || !getActiveDbUrl()) return false;
+    try {
+      const uid = getUserKey();
+      const payload = {
+        uid,
+        name: profile.name,
+        nameLower: slugifyUsername(profile.name),
+        avatar: safeAvatarUrl(profile.avatar || ''),
+        serverCode: settings.serverCode || '',
+        updatedAt: Date.now()
+      };
+      if (profile.email) payload.email = profile.email;
+      await rtdbFetch(`/users/${uid}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload)
+      });
+      profile.firebaseSynced = true;
+      saveProfile(profile);
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   // ---- Local Date Helpers ----
@@ -613,11 +872,8 @@
   }
 
   function playTickSound(isGo = false) {
-    if (isGo) {
-      playTone(880, 220, 0, 'triangle', 0.18);
-    } else {
-      playTone(520, 95, 0, 'sine', 0.13);
-    }
+    if (isGo) playTone(880, 220, 0, 'triangle', 0.18);
+    else playTone(520, 95, 0, 'sine', 0.13);
   }
 
   function playRepSound(isTargetReached) {
@@ -630,7 +886,7 @@
     }
   }
 
-  // ---- Wake Lock ----
+  // ---- Wake Lock & iOS WebKit Black-Preview Recovery ----
   async function requestWakeLock() {
     if (!('wakeLock' in navigator)) return;
     try { wakeLock = await navigator.wakeLock.request('screen'); } catch (_) {}
@@ -648,7 +904,18 @@
         lastKnownDateKey = currentKey;
         renderStats();
       }
-      if (isRunning) requestWakeLock();
+      if (isRunning) {
+        requestWakeLock();
+        // Workaround for iOS WebKit black camera preview after returning from background
+        if (stream && el.video.srcObject === stream) {
+          const track = stream.getVideoTracks()[0];
+          if (track && track.readyState === 'live') {
+            el.video.srcObject = null;
+            el.video.srcObject = stream;
+            el.video.play().catch(() => {});
+          }
+        }
+      }
     }
   });
 
@@ -675,6 +942,12 @@
     el.repFlashNumber.classList.remove('animate');
   }
 
+  function updatePhaseDisplay(label, isLocked = false) {
+    el.livePhase.textContent = label;
+    el.fsHudPhase.textContent = label;
+    el.fsHudPhase.classList.toggle('locked', isLocked);
+  }
+
   function updateFullscreenHud() {
     const goal = getActiveGoalState();
     const doneWithLive = goal.done + liveSetReps;
@@ -687,7 +960,7 @@
   function triggerBigRepFlash(repNum) {
     el.repFlashNumber.textContent = String(repNum);
     el.repFlashNumber.classList.remove('animate');
-    void el.repFlashNumber.offsetWidth; // Force reflow so smooth fade restarts cleanly
+    void el.repFlashNumber.offsetWidth;
     el.repFlashNumber.classList.add('animate');
   }
 
@@ -705,6 +978,8 @@
     clearCountdown();
     countdownActive = true;
     countdownDone = false;
+    lastFaceBox = null;
+    updatePhaseDisplay('READY', true);
     el.countdownOverlay.classList.remove('hidden');
     setStatus('Get ready', 'warning');
     setPostureBanner('Get into pushup position!', 'ok');
@@ -741,9 +1016,9 @@
 
           resetRepAnchor();
           phase = 'up';
-          el.livePhase.textContent = 'UP';
+          updatePhaseDisplay('UP', false);
           updateFullscreenHud();
-          if (typeof MediaRecorder !== 'undefined' && !isRecording) {
+          if (settings.autoSaveVideos && typeof MediaRecorder !== 'undefined' && !isRecording) {
             startAutoRecording();
           }
           setStatus(isRecording ? 'REC' : 'Live', isRecording ? 'recording' : 'complete');
@@ -812,9 +1087,29 @@
     if (viewName === 'counter') renderStats();
   }
 
-  // ---- Stronger Biometric Helpers (12x12 Face Luma + Edge Gradients + Liveness) ----
+  // ---- Geometry & Biometric Helpers ----
   function dist(a, b) {
     return Math.hypot(a.x - b.x, a.y - b.y);
+  }
+
+  function euclideanDist(a, b) {
+    let s = 0;
+    const n = Math.min(a.length, b.length);
+    for (let i = 0; i < n; i += 1) {
+      const d = a[i] - b[i];
+      s += d * d;
+    }
+    return Math.sqrt(s);
+  }
+
+  function minDescriptorDistance(liveDesc, savedDescriptors) {
+    if (!Array.isArray(savedDescriptors) || savedDescriptors.length === 0) return Infinity;
+    let best = Infinity;
+    for (const ref of savedDescriptors) {
+      const d = euclideanDist(liveDesc, ref);
+      if (d < best) best = d;
+    }
+    return best;
   }
 
   function computeAngle(a, b, c) {
@@ -879,19 +1174,50 @@
     return Boolean(kp && (kp.score || 0) >= conf);
   }
 
-  function extractFaceSample(videoEl, keypoints, allowTurnedYaw = false) {
+  function captureFaceThumbFromBox(videoEl, box) {
+    const pad = Math.round(Math.max(box.width, box.height) * 0.2);
+    const sx = Math.max(0, Math.round(box.x - pad));
+    const sy = Math.max(0, Math.round(box.y - pad));
+    const sw = Math.min(videoEl.videoWidth - sx, Math.round(box.width + pad * 2));
+    const sh = Math.min(videoEl.videoHeight - sy, Math.round(box.height + pad * 2));
+    if (sw < 20 || sh < 20) return '';
+    sampleCanvas.width = 160;
+    sampleCanvas.height = 160;
+    sampleCtx.drawImage(videoEl, sx, sy, sw, sh, 0, 0, 160, 160);
+    return sampleCanvas.toDataURL('image/jpeg', 0.72);
+  }
+
+  function estimateYawFromLandmarks68(landmarks) {
+    const nose = landmarks.getNose()[3] || landmarks.getNose()[0];
+    const leftEyePts = landmarks.getLeftEye();
+    const rightEyePts = landmarks.getRightEye();
+    if (!nose || !leftEyePts.length || !rightEyePts.length) return 0;
+    const le = {
+      x: leftEyePts.reduce((s, p) => s + p.x, 0) / leftEyePts.length,
+      y: leftEyePts.reduce((s, p) => s + p.y, 0) / leftEyePts.length
+    };
+    const re = {
+      x: rightEyePts.reduce((s, p) => s + p.x, 0) / rightEyePts.length,
+      y: rightEyePts.reduce((s, p) => s + p.y, 0) / rightEyePts.length
+    };
+    const eyeDist = Math.max(1, dist(le, re));
+    const midX = (le.x + re.x) / 2;
+    return (nose.x - midX) / eyeDist;
+  }
+
+  function extractFallbackFaceSample(videoEl, keypoints, allowTurnedYaw = false) {
     if (!videoEl.videoWidth || !videoEl.videoHeight) return { ok: false, reason: 'Waiting for camera…' };
     const m = kpMap(keypoints);
     const nose = m.nose;
     const le = m.left_eye;
     const re = m.right_eye;
 
-    if (!isValidKp(nose, 0.42) || !isValidKp(le, 0.42) || !isValidKp(re, 0.42)) {
+    if (!isValidKp(nose, 0.38) || !isValidKp(le, 0.38) || !isValidKp(re, 0.38)) {
       return { ok: false, reason: 'Face not clearly visible' };
     }
 
     const eyeDist = dist(le, re);
-    if (eyeDist < videoEl.videoWidth * 0.065) {
+    if (eyeDist < videoEl.videoWidth * 0.06) {
       return { ok: false, reason: 'Move closer to camera' };
     }
 
@@ -902,17 +1228,21 @@
       return { ok: false, reason: 'Look straight at camera' };
     }
 
-    const boxSize = Math.round(eyeDist * 2.65);
-    const sx = Math.max(0, Math.round(midEyeX - boxSize / 2));
-    const sy = Math.max(0, Math.round(midEyeY - boxSize * 0.38));
-    const sw = Math.min(videoEl.videoWidth - sx, boxSize);
-    const sh = Math.min(videoEl.videoHeight - sy, boxSize);
-    if (sw < 36 || sh < 36) return { ok: false, reason: 'Center face inside oval' };
+    const eyeAngle = Math.atan2(re.y - le.y, re.x - le.x);
+    const boxSize = Math.round(eyeDist * 2.6);
 
-    // 12x12 grayscale image for stronger identity signature + quality check
+    // Rotation-aligned crop improves fallback matching drastically when head tilts slightly
     sampleCanvas.width = 12;
     sampleCanvas.height = 12;
-    sampleCtx.drawImage(videoEl, sx, sy, sw, sh, 0, 0, 12, 12);
+    sampleCtx.save();
+    sampleCtx.clearRect(0, 0, 12, 12);
+    sampleCtx.translate(6, 4.5);
+    sampleCtx.rotate(-eyeAngle);
+    const scale = 12 / boxSize;
+    sampleCtx.scale(scale, scale);
+    sampleCtx.drawImage(videoEl, -midEyeX, -midEyeY);
+    sampleCtx.restore();
+
     const px = sampleCtx.getImageData(0, 0, 12, 12).data;
     const gray = [];
     let sum = 0;
@@ -922,20 +1252,17 @@
       sum += g;
     }
     const mean = sum / gray.length;
-    if (mean < 28) return { ok: false, reason: 'Too dark — add light on your face' };
-    if (mean > 236) return { ok: false, reason: 'Too bright — reduce glare' };
+    if (mean < 25) return { ok: false, reason: 'Too dark — add light on your face' };
+    if (mean > 238) return { ok: false, reason: 'Too bright — reduce glare' };
 
     let varSum = 0;
     for (let i = 0; i < gray.length; i += 1) {
       const d = gray[i] - mean;
       varSum += d * d;
     }
-    const std = Math.sqrt(varSum / gray.length);
-    if (std < 9) return { ok: false, reason: 'Low face contrast — adjust light' };
+    if (Math.sqrt(varSum / gray.length) < 8) return { ok: false, reason: 'Low contrast — adjust light' };
 
     const lumaVec = normalizeZeroMean(gray);
-
-    // Compact horizontal + vertical edge-gradient descriptor (6x6 grid of dx, dy magnitudes = 72 dims)
     const gradRaw = [];
     for (let gy = 0; gy < 6; gy += 1) {
       for (let gx = 0; gx < 6; gx += 1) {
@@ -949,7 +1276,6 @@
     }
     const gradVec = normalizeUnit(gradRaw);
 
-    // Coarse 3-band RGB signature (lower weight than structure)
     const bands = new Array(9).fill(0);
     const counts = [0, 0, 0];
     for (let y = 0; y < 12; y += 1) {
@@ -974,10 +1300,8 @@
       earToEyeRatio = dist(m.left_ear, m.right_ear) / eyeDist;
     }
 
-    sampleCanvas.width = 96;
-    sampleCanvas.height = 96;
-    sampleCtx.drawImage(videoEl, sx, sy, sw, sh, 0, 0, 96, 96);
-    const thumb = sampleCanvas.toDataURL('image/jpeg', 0.65);
+    const thumbBox = { x: midEyeX - boxSize / 2, y: midEyeY - boxSize * 0.38, width: boxSize, height: boxSize };
+    const thumb = captureFaceThumbFromBox(videoEl, thumbBox);
 
     return {
       ok: true,
@@ -985,30 +1309,22 @@
     };
   }
 
-  function compareFaceToProfile(sample, savedFace) {
+  function compareFallbackFace(sample, savedFace) {
     if (!sample || !savedFace) return { total: 0, lumaSim: 0 };
-    const lumaCorr = dotProduct(sample.lumaVec, savedFace.lumaVec);
-    const lumaSim = Math.max(0, Math.min(1, (lumaCorr + 0.05) / 0.92));
-
-    const gradCorr = dotProduct(sample.gradVec, savedFace.gradVec);
-    const gradSim = Math.max(0, Math.min(1, (gradCorr + 0.05) / 0.90));
-
+    const lumaSim = Math.max(0, Math.min(1, (dotProduct(sample.lumaVec, savedFace.lumaVec) + 0.05) / 0.92));
+    const gradSim = Math.max(0, Math.min(1, (dotProduct(sample.gradVec, savedFace.gradVec) + 0.05) / 0.90));
     const dropDiff = Math.abs(sample.noseDropRatio - savedFace.noseDropRatio);
     let geomSim = Math.max(0, 1 - dropDiff / 0.55);
     if (sample.earToEyeRatio !== null && savedFace.earToEyeRatio !== null) {
-      const earDiff = Math.abs(sample.earToEyeRatio - savedFace.earToEyeRatio);
-      const earSim = Math.max(0, 1 - earDiff / 0.95);
+      const earSim = Math.max(0, 1 - Math.abs(sample.earToEyeRatio - savedFace.earToEyeRatio) / 0.95);
       geomSim = geomSim * 0.55 + earSim * 0.45;
     }
-
     let sq = 0;
     for (let i = 0; i < 9; i += 1) {
       const d = sample.bands[i] - savedFace.bands[i];
       sq += d * d;
     }
     const colorSim = Math.max(0, 1 - Math.sqrt(sq / 9) / 0.42);
-
-    // Stronger emphasis on structure & edge gradients rather than shirt/skin color alone
     const total = lumaSim * 0.48 + gradSim * 0.24 + geomSim * 0.18 + colorSim * 0.10;
     return { total, lumaSim };
   }
@@ -1051,7 +1367,7 @@
     return inter / 3;
   }
 
-  function extractBodySample(videoEl, keypoints) {
+  function extractBodySample(keypoints) {
     const m = kpMap(keypoints);
     const req = ['left_shoulder', 'right_shoulder', 'left_hip', 'right_hip', 'left_knee', 'right_knee'];
     if (!req.every((n) => isValidKp(m[n], 0.35))) {
@@ -1111,7 +1427,6 @@
       }
     }
 
-    // Only check thigh-to-shin if knees & ankles happen to be visible
     if (profile.body.thighToShin && isValidKp(m.left_hip, 0.4) && isValidKp(m.left_knee, 0.4) && isValidKp(m.left_ankle, 0.4)) {
       const thigh = dist(m.left_hip, m.left_knee);
       const shin = dist(m.left_knee, m.left_ankle);
@@ -1134,7 +1449,7 @@
     return passed >= Math.ceil(checks * 0.5);
   }
 
-  // ---- Flexible Pushup Posture Validator (Front View w/o Knees + Side View) ----
+  // ---- Flexible Pushup Posture Validator ----
   function checkPushupPosture(keypoints) {
     const m = kpMap(keypoints);
     const hasLS = isValidKp(m.left_shoulder, 0.30);
@@ -1150,14 +1465,12 @@
       ? { x: (m.left_shoulder.x + m.right_shoulder.x) / 2, y: (m.left_shoulder.y + m.right_shoulder.y) / 2 }
       : (hasLS ? m.left_shoulder : m.right_shoulder);
 
-    // Check side-view horizontal plank if at least one hip is visible
     if (hasLH || hasRH) {
       const midH = hasLH && hasRH
         ? { x: (m.left_hip.x + m.right_hip.x) / 2, y: (m.left_hip.y + m.right_hip.y) / 2 }
         : (hasLH ? m.left_hip : m.right_hip);
       const torsoAngle = (Math.atan2(Math.abs(midH.y - midS.y), Math.abs(midH.x - midS.x)) * 180) / Math.PI;
       if (torsoAngle <= MAX_SIDE_TORSO_ANGLE_DEG) {
-        // Knees optional: only check hip alignment if knees are clearly seen
         const kneePairs = [
           [m.left_shoulder, m.left_hip, m.left_knee],
           [m.right_shoulder, m.right_hip, m.right_knee]
@@ -1173,7 +1486,6 @@
         return { ok: true, mode: 'side', midS };
       }
 
-      // If BOTH shoulders & hips are clearly visible facing camera, block upright standing
       if (hasLS && hasRS) {
         const shoulderW = dist(m.left_shoulder, m.right_shoulder);
         const hipBelowShoulderY = midH.y - midS.y;
@@ -1183,7 +1495,6 @@
       }
     }
 
-    // Front view (works cleanly with NO knees and even occluded/cropped hips!)
     if (hasLS && hasRS) {
       return { ok: true, mode: 'front', midS, shoulderW: dist(m.left_shoulder, m.right_shoulder) };
     }
@@ -1236,7 +1547,7 @@
       candidateFrames = 0;
       if (phase === 'down') {
         phase = 'up';
-        el.livePhase.textContent = 'UP';
+        updatePhaseDisplay('UP', false);
         updateFullscreenHud();
         resetRepAnchor();
       }
@@ -1244,43 +1555,12 @@
     setPostureBanner(reason, '');
   }
 
-  function processMainFrame(keypoints, sessionToken) {
+  // ---- Pose Frame Handler (STRICTLY ONLY RUNS AFTER FACE CHECK + COUNTDOWN) ----
+  function processPoseCountingFrame(keypoints, sessionToken) {
     if (goalStopTriggered || !isRunning || sessionToken !== cameraSessionId) return;
+    if (!sessionVerified || !countdownDone || countdownActive) return;
 
-    // Phase A: Stronger Face Check before countdown starts
-    if (!sessionVerified) {
-      const sampleRes = extractFaceSample(el.video, keypoints, false);
-      if (!sampleRes.ok) {
-        verifyMatchFrames = 0;
-        setPostureBanner(`Face Check: ${sampleRes.reason}`, '');
-        return;
-      }
-      const { total, lumaSim } = compareFaceToProfile(sampleRes.sample, profile.face);
-      if (total >= FACE_MATCH_THRESHOLD && lumaSim >= FACE_LUMA_MIN_SIM) {
-        verifyMatchFrames += 1;
-        setPostureBanner(`Verifying ${profile.name}… (${verifyMatchFrames}/${FACE_MATCH_FRAMES_REQUIRED})`, 'ok');
-        if (verifyMatchFrames >= FACE_MATCH_FRAMES_REQUIRED) {
-          sessionVerified = true;
-          sessionTorsoHist = extractTorsoHistogram(el.video, keypoints);
-          bodyMismatchFrames = 0;
-          bodyMismatchActive = false;
-          playVerifiedSound();
-          startCountdownAndUnlock(sessionToken);
-        }
-      } else {
-        verifyMatchFrames = 0;
-        setPostureBanner(`Face mismatch — only ${profile.name} can count reps`, 'danger');
-        setStatus('Locked', 'warning');
-      }
-      return;
-    }
-
-    // Phase B: Hold during the 3-2-1 countdown (counting unlocks only after!)
-    if (!countdownDone || countdownActive) {
-      return;
-    }
-
-    // Phase C: Continuous lightweight identity check
+    // Continuous lightweight body/clothing check
     if (!checkLiveBodyConsistency(keypoints)) {
       bodyMismatchFrames += 1;
       if (bodyMismatchFrames >= 7) {
@@ -1296,7 +1576,6 @@
     }
     if (bodyMismatchActive) return;
 
-    // Phase D: Front (knees-free) & Side Posture Gate
     const posture = checkPushupPosture(keypoints);
     if (!posture.ok) {
       handlePostureLost(posture.reason);
@@ -1318,7 +1597,6 @@
     const trackedShoulderY = posture.mode === 'front' ? posture.midS.y : shoulder.y;
     const trackedWristY = posture.mode === 'front' ? getStableWristY(keypoints, wrist) : wrist.y;
 
-    // Reject hands clearly raised above shoulder level in the air
     if (trackedWristY < trackedShoulderY - scale * 0.30) {
       handlePostureLost('Keep your hands planted down');
       return;
@@ -1341,13 +1619,11 @@
     const gap = trackedWristY - trackedShoulderY;
 
     if (phase === 'up') {
-      // Keep the highest physical shoulder position in UP phase
       if (upShoulderY === null || trackedShoulderY < upShoulderY) upShoulderY = trackedShoulderY;
       if (upWristY === null) upWristY = trackedWristY;
       else upWristY = upWristY * 0.86 + trackedWristY * 0.14;
       if (upGap === null || gap > upGap) upGap = gap;
 
-      // Hands must start below shoulders at top to stop air waving / laptop gestures
       const dropSoFar = trackedShoulderY - upShoulderY;
       const compressedFront = posture.mode === 'front' && upGap > scale * 0.18 && gap <= upGap * 0.68 && dropSoFar >= Math.max(8, scale * 0.10);
       const bentElbow = smoothedAngle <= downAngleLimit && (posture.mode === 'side' || dropSoFar >= Math.max(5, scale * 0.06));
@@ -1360,7 +1636,7 @@
           maxShoulderDropInRep = Math.max(0, dropSoFar);
           maxWristDriftInRep = Math.abs(trackedWristY - upWristY);
           minGapInRep = gap;
-          el.livePhase.textContent = 'DOWN';
+          updatePhaseDisplay('DOWN', false);
           updateFullscreenHud();
         }
       } else {
@@ -1397,11 +1673,10 @@
 
             lastRepFlashUntil = now + 450;
             el.liveSetReps.textContent = String(liveSetReps);
-            el.livePhase.textContent = 'UP';
+            updatePhaseDisplay('UP', false);
             updateLiveLeftReadout();
             updateFullscreenHud();
 
-            // Big translucent blue number fade on screen every completed pushup!
             triggerBigRepFlash(liveSetReps);
             playRepSound(crossedGoal);
 
@@ -1409,7 +1684,7 @@
               triggerGoalAutoStop(sessionToken);
             }
           } else {
-            el.livePhase.textContent = 'UP';
+            updatePhaseDisplay('UP', false);
             updateFullscreenHud();
             setPostureBanner('Rep ignored — drop chest with hands planted', '');
           }
@@ -1426,7 +1701,7 @@
     if (goalStopTriggered) return;
     goalStopTriggered = true;
 
-    el.livePhase.textContent = 'DONE';
+    updatePhaseDisplay('DONE', false);
     updateFullscreenHud();
     setStatus('Goal hit!', 'complete');
     setPostureBanner('GOAL COMPLETE!', 'ok');
@@ -1437,26 +1712,35 @@
 
       const finalReps = liveSetReps;
       if (finalReps > 0) {
-        if (isTestMode) {
-          testDone += finalReps;
-        } else {
-          logReps(finalReps, 'camera');
-        }
+        if (isTestMode) testDone += finalReps;
+        else logReps(finalReps, 'camera');
       }
 
-      stopCamera(finalReps > 0, finalReps);
+      const savedVideo = settings.autoSaveVideos && isRecording && finalReps > 0;
+      stopCamera(savedVideo, finalReps);
       resetCounterState();
       renderStats();
 
       showNotice(
         isTestMode
-          ? `Test goal hit (${testDone}/${testTarget})! Auto-stopped camera & saved clip to History.`
-          : `Daily goal hit! Saved ${finalReps} ${finalReps === 1 ? 'rep' : 'reps'} & clip to History.`
+          ? `Test goal hit (${testDone}/${testTarget})! Auto-stopped${savedVideo ? ' & saved clip to History' : ''}.`
+          : `Daily goal hit! Saved ${finalReps} ${finalReps === 1 ? 'rep' : 'reps'}${savedVideo ? ' & clip to History' : ''}.`
       );
     }, AUTO_STOP_DELAY_MS);
   }
 
   // ---- Overlay Drawing ----
+  function drawFaceBoxOn(targetCtx, width, box, mirrorFlag, strokeColor) {
+    if (!box) return;
+    const x = mirrorFlag ? width - (box.x + box.width) : box.x;
+    targetCtx.save();
+    targetCtx.strokeStyle = strokeColor;
+    targetCtx.lineWidth = Math.max(2.5, width * 0.005);
+    roundRect(targetCtx, x, box.y, box.width, box.height, 14);
+    targetCtx.stroke();
+    targetCtx.restore();
+  }
+
   function drawSkeletonOn(targetCtx, width, height, keypoints, mirrorFlag, strokeOverride = null) {
     const m = kpMap(keypoints);
     const sx = (x) => (mirrorFlag ? width - x : x);
@@ -1506,7 +1790,6 @@
     context.closePath();
   }
 
-  // Burned-in stamp drawn ONLY onto the recorded proof video canvas (live UI uses frosted HTML HUD)
   function drawRecordingStamp(targetCtx, w, h) {
     const pad = Math.round(w * 0.03);
     const goal = getActiveGoalState();
@@ -1538,8 +1821,31 @@
     targetCtx.restore();
   }
 
-  // ---- MoveNet & Camera Helpers ----
+  // ---- Reliable Camera Stream Helpers ----
+  function formatCameraError(err) {
+    if (!window.isSecureContext) {
+      return 'Camera blocked: open this app over HTTPS (or localhost).';
+    }
+    const name = err && err.name ? err.name : '';
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+      return 'Camera permission denied. Allow camera access in your browser settings and reload.';
+    }
+    if (name === 'NotReadableError' || name === 'TrackStartError') {
+      return 'Camera is busy or used by another app. Close other camera apps and retry.';
+    }
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+      return 'No camera found on this device.';
+    }
+    if (name === 'OverconstrainedError') {
+      return 'Requested camera lens unavailable. Tap Flip or retry.';
+    }
+    return (err && err.message) ? `${name || 'Camera error'}: ${err.message}` : String(err);
+  }
+
   async function getCameraStream(preferredFacing) {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error(window.isSecureContext ? 'Browser does not support camera access.' : 'HTTPS required for camera access.');
+    }
     const attempts = [
       { video: { facingMode: { ideal: preferredFacing }, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false },
       { video: { facingMode: preferredFacing }, audio: false },
@@ -1547,7 +1853,9 @@
     ];
     let lastErr = null;
     for (const c of attempts) {
-      try { return await navigator.mediaDevices.getUserMedia(c); } catch (err) {
+      try {
+        return await navigator.mediaDevices.getUserMedia(c);
+      } catch (err) {
         lastErr = err;
         if (err && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError')) throw err;
       }
@@ -1555,76 +1863,141 @@
     throw lastErr || new Error('Camera unavailable');
   }
 
-  function waitForVideoReady(videoEl, timeoutMs = 3000) {
-    if (videoEl.readyState >= 1 && videoEl.videoWidth > 0) return Promise.resolve();
+  function prepareVideoElement(videoEl, mediaStream, mirrored) {
+    videoEl.setAttribute('playsinline', '');
+    videoEl.setAttribute('webkit-playsinline', '');
+    videoEl.setAttribute('muted', '');
+    videoEl.setAttribute('autoplay', '');
+    videoEl.playsInline = true;
+    videoEl.muted = true;
+    videoEl.autoplay = true;
+    videoEl.classList.toggle('mirrored', mirrored);
+    videoEl.srcObject = mediaStream;
+  }
+
+  function waitForVideoReady(videoEl, timeoutMs = 6000) {
+    if (videoEl.readyState >= 2 && videoEl.videoWidth > 0) return Promise.resolve();
     return new Promise((resolve) => {
       const done = () => {
         clearTimeout(timer);
         videoEl.removeEventListener('loadedmetadata', done);
         videoEl.removeEventListener('loadeddata', done);
+        videoEl.removeEventListener('canplay', done);
         resolve();
       };
       const timer = setTimeout(done, timeoutMs);
       videoEl.addEventListener('loadedmetadata', done);
       videoEl.addEventListener('loadeddata', done);
+      videoEl.addEventListener('canplay', done);
     });
   }
 
-  function waitForTfScripts(timeoutMs = 7000) {
-    if (typeof tf !== 'undefined' && typeof poseDetection !== 'undefined') return Promise.resolve(true);
+  function releaseVideoElement(videoEl) {
+    try { videoEl.pause(); } catch (_) {}
+    videoEl.srcObject = null;
+  }
+
+  function waitForGlobal(checkFn, timeoutMs = 10000) {
+    if (checkFn()) return Promise.resolve(true);
     return new Promise((resolve) => {
       const start = Date.now();
       const iv = setInterval(() => {
-        if (typeof tf !== 'undefined' && typeof poseDetection !== 'undefined') {
+        if (checkFn()) {
           clearInterval(iv);
           resolve(true);
         } else if (Date.now() - start >= timeoutMs) {
           clearInterval(iv);
           resolve(false);
         }
-      }, 200);
+      }, 180);
     });
   }
 
-  async function ensureDetector() {
-    if (detector) {
-      aiStatus = 'Live';
-      return detector;
-    }
-    if (detectorLoading || aiDisabled) return null;
-    detectorLoading = true;
-    aiStatus = 'Loading AI…';
-    try {
-      const ok = await waitForTfScripts(7000);
-      if (!ok) {
-        aiStatus = 'AI scripts failed';
+  // Shared Promise loaders eliminate v6's race bug where concurrent calls returned null
+  function ensureFaceApi() {
+    if (faceApiReady) return Promise.resolve(true);
+    if (faceApiPromise) return faceApiPromise;
+
+    faceApiPromise = (async () => {
+      try {
+        const ok = await waitForGlobal(() => typeof faceapi !== 'undefined', 9000);
+        if (!ok) {
+          faceEngineMode = 'fallback';
+          return false;
+        }
+        if (faceapi.tf) {
+          try { await faceapi.tf.setBackend('webgl'); } catch (_) { try { await faceapi.tf.setBackend('cpu'); } catch (__) {} }
+          await faceapi.tf.ready();
+        }
+        await Promise.all([
+          faceapi.nets.tinyFaceDetector.loadFromUri(FACE_API_MODEL_URL),
+          faceapi.nets.faceLandmark68TinyNet.loadFromUri(FACE_API_MODEL_URL),
+          faceapi.nets.faceRecognitionNet.loadFromUri(FACE_API_MODEL_URL)
+        ]);
+        faceApiReady = true;
+        faceEngineMode = 'faceapi';
+        return true;
+      } catch (_) {
+        faceEngineMode = 'fallback';
+        faceApiPromise = null;
+        return false;
+      }
+    })();
+
+    return faceApiPromise;
+  }
+
+  function ensurePoseDetector() {
+    if (poseDetector) return Promise.resolve(poseDetector);
+    if (poseDetectorPromise) return poseDetectorPromise;
+
+    poseStatus = 'Loading AI…';
+    poseDetectorPromise = (async () => {
+      try {
+        const ok = await waitForGlobal(() => typeof tf !== 'undefined' && typeof poseDetection !== 'undefined', 10000);
+        if (!ok) {
+          poseStatus = 'AI scripts failed';
+          poseDetectorPromise = null;
+          return null;
+        }
+        await tf.ready();
+        try { await tf.setBackend('webgl'); } catch (_) { await tf.setBackend('cpu'); }
+        poseDetector = await poseDetection.createDetector(
+          poseDetection.SupportedModels.MoveNet,
+          { modelType: poseDetection.movenet.modelType.SINGLEPOSE_LIGHTNING }
+        );
+        poseStatus = 'Live';
+        poseErrorCount = 0;
+        return poseDetector;
+      } catch (err) {
+        poseStatus = `AI error: ${(err && err.message ? err.message : String(err)).slice(0, 42)}`;
+        poseDetectorPromise = null;
         return null;
       }
-      await tf.ready();
-      try { await tf.setBackend('webgl'); } catch (_) { await tf.setBackend('cpu'); }
-      detector = await poseDetection.createDetector(
-        poseDetection.SupportedModels.MoveNet,
-        { modelType: poseDetection.movenet.modelType.SINGLEPOSE_LIGHTNING }
-      );
-      aiStatus = 'Live';
-      aiErrorCount = 0;
-      return detector;
-    } catch (err) {
-      aiStatus = `AI error: ${(err && err.message ? err.message : String(err)).slice(0, 48)}`;
-      return null;
-    } finally {
-      detectorLoading = false;
-    }
+    })();
+
+    return poseDetectorPromise;
+  }
+
+  async function detectSingleFaceDescriptor(videoEl) {
+    const opts = new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.45 });
+    return faceapi.detectSingleFace(videoEl, opts).withFaceLandmarks(true).withFaceDescriptor();
   }
 
   // ---- Main Camera Lifecycle ----
   async function startCamera(keepVerified = false) {
-    if (isStartingCamera || isRunning || !profile) return;
+    if (isStartingCamera || isRunning) return;
+    if (!profile) {
+      showOnboarding();
+      return;
+    }
     initAudio();
     clearNotice();
 
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      showNotice('Camera requires HTTPS in Safari or a modern desktop browser.', true);
+    if (!window.isSecureContext) {
+      const msg = formatCameraError(null);
+      setStatus('HTTPS required', 'warning');
+      showNotice(msg, true);
       return;
     }
 
@@ -1640,10 +2013,15 @@
       sessionTorsoHist = null;
       bodyMismatchFrames = 0;
       bodyMismatchActive = false;
+      updatePhaseDisplay('LOCKED', true);
     }
     countdownActive = false;
     countdownDone = false;
+    lastFaceBox = null;
+    lastKeypoints = [];
     postureGraceCount = 0;
+    poseErrorCount = 0;
+    poseCooldownUntil = 0;
     resetRepAnchor();
 
     isStartingCamera = true;
@@ -1651,6 +2029,7 @@
     el.startCamBtn.disabled = true;
     enterFullscreenCamera();
     setStatus('Opening…');
+    setPostureBanner('Starting camera…', '');
 
     try {
       const acquired = await getCameraStream(facingMode);
@@ -1659,17 +2038,25 @@
         return;
       }
       stream = acquired;
-      el.video.setAttribute('playsinline', '');
-      el.video.setAttribute('webkit-playsinline', '');
-      el.video.playsInline = true;
-      el.video.muted = true;
-      el.video.autoplay = true;
-      el.video.classList.toggle('mirrored', facingMode === 'user');
-      el.video.srcObject = stream;
+      const track = stream.getVideoTracks()[0];
+      if (track) {
+        track.onended = () => {
+          if (isRunning && sessionToken === cameraSessionId) {
+            stopCamera(false);
+            showNotice('Camera stream ended unexpectedly. Tap Start Camera to retry.', true);
+          }
+        };
+      }
 
-      await waitForVideoReady(el.video, 3000);
+      prepareVideoElement(el.video, stream, facingMode === 'user');
+      await waitForVideoReady(el.video, 6000);
       if (sessionToken !== cameraSessionId) return;
-      try { await el.video.play(); } catch (_) {}
+
+      try {
+        await el.video.play();
+      } catch (playErr) {
+        throw new Error(`Video playback blocked (${playErr.message || playErr.name}). Tap Start Camera again.`);
+      }
       if (sessionToken !== cameraSessionId) return;
 
       el.canvas.width = el.video.videoWidth || 640;
@@ -1681,25 +2068,43 @@
       requestWakeLock();
       loop(sessionToken);
 
-      ensureDetector().then(() => {
+      // Load needed model(s) cleanly without blocking camera preview!
+      const useFaceApiProfile = Array.isArray(profile.faceDescriptors) && profile.faceDescriptors.length > 0;
+      if (sessionVerified) {
+        const det = await ensurePoseDetector();
         if (!isRunning || sessionToken !== cameraSessionId) return;
-        if (!detector) {
-          setStatus(aiStatus, 'warning');
-          setPostureBanner('AI failed to load — check internet & retry', 'danger');
+        if (!det) {
+          setStatus(poseStatus, 'warning');
+          setPostureBanner('Pose AI failed to load — check connection & retry', 'danger');
           return;
         }
-        if (sessionVerified) {
-          startCountdownAndUnlock(sessionToken);
+        startCountdownAndUnlock(sessionToken);
+      } else {
+        setStatus('Face Check', 'warning');
+        if (useFaceApiProfile) {
+          const loaded = await ensureFaceApi();
+          if (!isRunning || sessionToken !== cameraSessionId) return;
+          if (!loaded) {
+            if (profile.face) {
+              setPostureBanner('Using fallback face check…', '');
+              await ensurePoseDetector();
+            } else {
+              setStatus('Face AI error', 'warning');
+              setPostureBanner('Could not load face recognition model. Check internet & retry.', 'danger');
+            }
+          }
         } else {
-          setStatus('Face Check', 'warning');
+          await ensurePoseDetector();
         }
-      });
+        // Pre-warm MoveNet in background after face check starts
+        ensurePoseDetector();
+      }
     } catch (err) {
       if (sessionToken === cameraSessionId) {
+        const msg = formatCameraError(err);
         stopCamera(false);
-        const msg = (err && err.name) ? `${err.name}: ${err.message || ''}` : String(err);
-        setStatus('Cam error');
-        showNotice(`Could not start camera (${msg}). Allow camera permission in browser settings.`, true);
+        setStatus('Cam error', 'warning');
+        showNotice(msg, true);
       }
     } finally {
       isStartingCamera = false;
@@ -1712,11 +2117,12 @@
     clearGoalStopTimer();
     clearCountdown();
     const repsToUse = repsOverride !== null ? repsOverride : liveSetReps;
-    const shouldSave = saveClipIfPositive && repsToUse > 0;
+    const shouldSave = saveClipIfPositive && settings.autoSaveVideos && repsToUse > 0;
 
     isRunning = false;
     countdownDone = false;
     lastKeypoints = [];
+    lastFaceBox = null;
 
     if (isRecording) stopRecording(shouldSave, repsToUse);
     if (rafId) {
@@ -1727,7 +2133,7 @@
       stream.getTracks().forEach((t) => t.stop());
       stream = null;
     }
-    el.video.srcObject = null;
+    releaseVideoElement(el.video);
     ctx.clearRect(0, 0, el.canvas.width, el.canvas.height);
     el.startCamBtn.textContent = 'Start Camera';
     exitFullscreenCamera();
@@ -1736,32 +2142,118 @@
     releaseWakeLock();
   }
 
+  async function runVerificationFrame(sessionToken) {
+    if (isDetecting || sessionVerified || !isRunning || sessionToken !== cameraSessionId) return;
+    if (el.video.readyState < 2 || el.video.videoWidth === 0) return;
+
+    const useFaceApi = faceApiReady && Array.isArray(profile.faceDescriptors) && profile.faceDescriptors.length > 0;
+    const useFallback = Boolean(profile.face && poseDetector);
+
+    isDetecting = true;
+    try {
+      if (useFaceApi) {
+        const res = await detectSingleFaceDescriptor(el.video);
+        if (!isRunning || sessionToken !== cameraSessionId || sessionVerified) return;
+
+        if (!res || !res.descriptor) {
+          verifyMatchFrames = 0;
+          lastFaceBox = null;
+          setPostureBanner(`Face Check: center ${profile.name}'s face in frame`, '');
+          setStatus('Face Check', 'warning');
+          return;
+        }
+
+        lastFaceBox = res.detection.box;
+        const d = minDescriptorDistance(Array.from(res.descriptor), profile.faceDescriptors);
+        const pct = Math.max(0, Math.min(100, Math.round((1 - d) * 100)));
+
+        if (d <= FACE_API_MAX_DIST) {
+          verifyMatchFrames += 1;
+          lastFaceBoxColor = '#22c55e';
+          setPostureBanner(`Verified ${profile.name} (${pct}%) — ${verifyMatchFrames}/${FACE_API_MATCH_FRAMES}`, 'ok');
+          if (verifyMatchFrames >= FACE_API_MATCH_FRAMES) {
+            sessionVerified = true;
+            lastFaceBox = null;
+            bodyMismatchFrames = 0;
+            bodyMismatchActive = false;
+            playVerifiedSound();
+            const det = await ensurePoseDetector();
+            if (!isRunning || sessionToken !== cameraSessionId) return;
+            if (!det) {
+              setStatus(poseStatus, 'warning');
+              setPostureBanner('Pose AI failed to load — check connection & retry', 'danger');
+              return;
+            }
+            startCountdownAndUnlock(sessionToken);
+          }
+        } else {
+          verifyMatchFrames = 0;
+          lastFaceBoxColor = '#ef4444';
+          setPostureBanner(`Face mismatch (${pct}%) — only ${profile.name} can unlock counter`, 'danger');
+          setStatus('Locked', 'warning');
+        }
+      } else if (useFallback) {
+        const poses = await poseDetector.estimatePoses(el.video, { flipHorizontal: false });
+        if (!isRunning || sessionToken !== cameraSessionId || sessionVerified) return;
+        const kps = poses[0]?.keypoints || [];
+        const sampleRes = extractFallbackFaceSample(el.video, kps, false);
+        if (!sampleRes.ok) {
+          verifyMatchFrames = 0;
+          setPostureBanner(`Face Check: ${sampleRes.reason}`, '');
+          return;
+        }
+        const { total, lumaSim } = compareFallbackFace(sampleRes.sample, profile.face);
+        if (total >= FALLBACK_MATCH_THRESHOLD && lumaSim >= FALLBACK_LUMA_MIN_SIM) {
+          verifyMatchFrames += 1;
+          setPostureBanner(`Verifying ${profile.name}… (${verifyMatchFrames}/${FALLBACK_MATCH_FRAMES})`, 'ok');
+          if (verifyMatchFrames >= FALLBACK_MATCH_FRAMES) {
+            sessionVerified = true;
+            sessionTorsoHist = extractTorsoHistogram(el.video, kps);
+            bodyMismatchFrames = 0;
+            bodyMismatchActive = false;
+            playVerifiedSound();
+            startCountdownAndUnlock(sessionToken);
+          }
+        } else {
+          verifyMatchFrames = 0;
+          setPostureBanner(`Face mismatch — only ${profile.name} can unlock counter`, 'danger');
+          setStatus('Locked', 'warning');
+        }
+      }
+    } catch (_) {
+      // Transient inference error — allow next frame to retry cleanly
+    } finally {
+      isDetecting = false;
+    }
+  }
+
   async function runPoseDetection(sessionToken) {
-    if (!detector || isDetecting || aiDisabled || goalStopTriggered || countdownActive) return;
+    if (!poseDetector || isDetecting || goalStopTriggered || countdownActive || !countdownDone) return;
+    if (Date.now() < poseCooldownUntil) return;
     if (el.video.readyState < 2 || el.video.videoWidth === 0) return;
 
     isDetecting = true;
     try {
-      const poses = await detector.estimatePoses(el.video, { flipHorizontal: false });
+      const poses = await poseDetector.estimatePoses(el.video, { flipHorizontal: false });
       if (!isRunning || sessionToken !== cameraSessionId || goalStopTriggered) return;
 
       lastKeypoints = poses[0]?.keypoints || [];
-      aiErrorCount = 0;
+      poseErrorCount = 0;
       if (lastKeypoints.length > 0) {
-        processMainFrame(lastKeypoints, sessionToken);
+        processPoseCountingFrame(lastKeypoints, sessionToken);
       } else {
-        verifyMatchFrames = 0;
-        if (countdownDone) handlePostureLost('No body detected in frame');
+        handlePostureLost('No body detected in frame');
       }
     } catch (_) {
       if (!isRunning || sessionToken !== cameraSessionId) return;
-      aiErrorCount += 1;
-      if (!aiFallbackTried && typeof tf !== 'undefined') {
-        aiFallbackTried = true;
-        try { await tf.setBackend('cpu'); await tf.ready(); } catch (_) {}
-      } else if (aiErrorCount >= 3) {
-        aiDisabled = true;
-        setStatus('AI stopped', 'warning');
+      poseErrorCount += 1;
+      if (!poseFallbackTried && typeof tf !== 'undefined') {
+        poseFallbackTried = true;
+        try { await tf.setBackend('cpu'); await tf.ready(); } catch (__) {}
+      } else if (poseErrorCount >= 5) {
+        poseCooldownUntil = Date.now() + 2000;
+        poseErrorCount = 0;
+        setStatus('Retrying AI…', 'warning');
       }
     } finally {
       isDetecting = false;
@@ -1792,11 +2284,17 @@
         el.canvas.width = el.video.videoWidth;
         el.canvas.height = el.video.videoHeight;
       }
-      runPoseDetection(sessionToken);
+      if (!sessionVerified) {
+        runVerificationFrame(sessionToken);
+      } else if (countdownDone && !countdownActive) {
+        runPoseDetection(sessionToken);
+      }
     }
 
     ctx.clearRect(0, 0, el.canvas.width, el.canvas.height);
-    if (lastKeypoints.length > 0 && countdownDone) {
+    if (!sessionVerified && lastFaceBox) {
+      drawFaceBoxOn(ctx, el.canvas.width, lastFaceBox, facingMode === 'user', lastFaceBoxColor);
+    } else if (lastKeypoints.length > 0 && countdownDone) {
       drawSkeletonOn(ctx, el.canvas.width, el.canvas.height, lastKeypoints, facingMode === 'user');
     }
 
@@ -1838,7 +2336,7 @@
   }
 
   function startAutoRecording() {
-    if (!isRunning || isRecording || typeof MediaRecorder === 'undefined') return;
+    if (!settings.autoSaveVideos || !isRunning || isRecording || typeof MediaRecorder === 'undefined') return;
     try {
       const localCanvas = document.createElement('canvas');
       localCanvas.width = el.canvas.width || 640;
@@ -1993,7 +2491,7 @@
     if (items.length === 0) {
       const p = document.createElement('p');
       p.className = 'empty-item';
-      p.textContent = 'No video proofs saved yet. Complete a camera set and it will save here labeled by day and rep count.';
+      p.textContent = 'No video proofs saved yet. Complete a camera set with auto-save enabled and it will appear here.';
       el.historyList.appendChild(p);
       return;
     }
@@ -2099,7 +2597,7 @@
     el.videoModal.classList.add('hidden');
   }
 
-  // ---- Server Sync ("Join via Code" + "Friends" via Firebase RTDB REST) ----
+  // ---- Server Sync ("Join via Code" + "Friends") ----
   function generateRandomCode() {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     let out = '';
@@ -2113,8 +2611,9 @@
     const target = getDailyTargetForDate(today);
     const done = getTotalForKey(key);
     return {
-      deviceId,
+      deviceId: getUserKey(),
       name: profile ? profile.name : 'Unknown',
+      avatar: getActiveAvatar(profile),
       dateKey: key,
       done,
       target,
@@ -2127,24 +2626,21 @@
 
   async function syncMemberToServer() {
     const code = settings.serverCode;
-    const dbUrl = getActiveDbUrl();
-    if (!code || !dbUrl || !profile) return false;
+    if (!code || !getActiveDbUrl() || !profile) return false;
     try {
-      const res = await fetch(`${dbUrl}/servers/${code}/members/${deviceId}.json`, {
+      await rtdbFetch(`/servers/${code}/members/${getUserKey()}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(buildMemberPayload())
       });
-      return res.ok;
+      return true;
     } catch (_) {
       return false;
     }
   }
 
   function renderJoinView() {
-    const dbUrl = getActiveDbUrl();
-    if (!dbUrl) {
-      el.syncStatusBox.textContent = 'Live cross-phone sync is not connected yet. Paste your free Firebase Realtime Database URL in Settings to sync across friends\' phones.';
+    if (!getActiveDbUrl()) {
+      el.syncStatusBox.textContent = 'Live cross-phone sync is not connected yet. Add your Firebase Database URL in Settings to sync across friends\' phones.';
       el.syncStatusBox.classList.remove('hidden');
     } else {
       el.syncStatusBox.classList.add('hidden');
@@ -2170,30 +2666,28 @@
 
     if (dbUrl) {
       try {
-        const check = await fetch(`${dbUrl}/servers/${code}.json`);
-        if (check.ok && (await check.json()) !== null && rawTyped.length === 6) {
+        const existing = await rtdbFetch(`/servers/${code}`);
+        if (existing !== null && rawTyped.length === 6) {
           el.joinFeedback.textContent = `Server ${code} already exists — tap Join Server or clear the box to generate a random code.`;
           return;
         }
-        const payload = {
-          createdAt: Date.now(),
-          createdBy: profile ? profile.name : 'Unknown',
-          members: { [deviceId]: buildMemberPayload() }
-        };
-        const res = await fetch(`${dbUrl}/servers/${code}.json`, {
+        await rtdbFetch(`/servers/${code}`, {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
+          body: JSON.stringify({
+            createdAt: Date.now(),
+            createdBy: profile ? profile.name : 'Unknown',
+            members: { [getUserKey()]: buildMemberPayload() }
+          })
         });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
       } catch (err) {
-        el.joinFeedback.textContent = `Could not reach server URL (${err.message}). Check your Firebase URL and database rules.`;
+        el.joinFeedback.textContent = `Could not reach Firebase (${err.message}).`;
         return;
       }
     }
 
     settings.serverCode = code;
     saveSettings();
+    syncProfileRecordToFirebase();
     renderJoinView();
     el.joinFeedback.textContent = dbUrl
       ? `Server ${code} created! Share this 6-character code with your friends.`
@@ -2204,7 +2698,7 @@
     const code = el.serverCodeInput.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
     el.serverCodeInput.value = code;
     if (!SERVER_CODE_RE.test(code)) {
-      el.joinFeedback.textContent = 'Code must be exactly 6 letters or numbers (no special characters).';
+      el.joinFeedback.textContent = 'Code must be exactly 6 letters or numbers.';
       return;
     }
 
@@ -2212,19 +2706,15 @@
     el.joinFeedback.textContent = 'Joining server…';
     if (dbUrl) {
       try {
-        const check = await fetch(`${dbUrl}/servers/${code}.json`);
-        if (!check.ok) throw new Error(`HTTP ${check.status}`);
-        const exists = await check.json();
+        const exists = await rtdbFetch(`/servers/${code}`);
         if (!exists) {
           el.joinFeedback.textContent = `No server found with code ${code}. Double-check it or tap Create New Server.`;
           return;
         }
-        const res = await fetch(`${dbUrl}/servers/${code}/members/${deviceId}.json`, {
+        await rtdbFetch(`/servers/${code}/members/${getUserKey()}`, {
           method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(buildMemberPayload())
         });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
       } catch (err) {
         el.joinFeedback.textContent = `Could not join server (${err.message}).`;
         return;
@@ -2233,6 +2723,7 @@
 
     settings.serverCode = code;
     saveSettings();
+    syncProfileRecordToFirebase();
     renderJoinView();
     el.joinFeedback.textContent = dbUrl
       ? `Joined server ${code}! Open Friends in the menu to see everyone's progress.`
@@ -2249,23 +2740,21 @@
     el.friendsContent.classList.remove('hidden');
     el.friendsCodePill.textContent = settings.serverCode;
 
-    const dbUrl = getActiveDbUrl();
     const today = new Date();
     const todayKey = toDateKey(today);
     const todayTarget = getDailyTargetForDate(today);
+    const myKey = getUserKey();
     let members = [];
 
-    if (!dbUrl) {
-      el.friendsSyncWarn.textContent = 'Showing your device only. Paste a free Firebase URL in Settings to see friends live.';
+    if (!getActiveDbUrl()) {
+      el.friendsSyncWarn.textContent = 'Showing your device only. Add your Firebase URL in Settings to see friends live.';
       el.friendsSyncWarn.classList.remove('hidden');
       members = [buildMemberPayload()];
     } else {
       el.friendsSyncWarn.classList.add('hidden');
       await syncMemberToServer();
       try {
-        const res = await fetch(`${dbUrl}/servers/${settings.serverCode}/members.json`);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const obj = await res.json();
+        const obj = await rtdbFetch(`/servers/${settings.serverCode}/members`);
         members = obj && typeof obj === 'object' ? Object.values(obj) : [buildMemberPayload()];
       } catch (err) {
         el.friendsSyncWarn.textContent = `Sync error (${err.message}). Showing your local progress.`;
@@ -2281,6 +2770,7 @@
       return {
         deviceId: m.deviceId || '',
         name: m.name || 'Friend',
+        avatar: safeAvatarUrl(m.avatar || ''),
         doneToday,
         targetToday,
         completedToday: doneToday >= targetToday,
@@ -2305,13 +2795,30 @@
       card.className = `friend-card${m.completedToday ? ' done' : ''}`;
       const top = document.createElement('div');
       top.className = 'friend-top';
+
+      const idWrap = document.createElement('div');
+      idWrap.className = 'friend-identity';
+      const avCircle = document.createElement('span');
+      avCircle.className = 'avatar-circle friend';
+      const avImg = document.createElement('img');
+      avImg.className = 'avatar-img hidden';
+      avImg.alt = '';
+      const avInit = document.createElement('span');
+      avInit.className = 'avatar-initial';
+      avCircle.appendChild(avImg);
+      avCircle.appendChild(avInit);
+      renderAvatarNode(avImg, avInit, m.avatar, m.name);
+
       const nameEl = document.createElement('span');
       nameEl.className = 'friend-name';
-      nameEl.textContent = m.deviceId === deviceId ? `${m.name} (You)` : m.name;
+      nameEl.textContent = m.deviceId === myKey ? `${m.name} (You)` : m.name;
+      idWrap.appendChild(avCircle);
+      idWrap.appendChild(nameEl);
+
       const statusEl = document.createElement('span');
       statusEl.className = `friend-status ${m.completedToday ? 'done' : 'pending'}`;
       statusEl.textContent = m.completedToday ? 'DONE' : 'NOT YET';
-      top.appendChild(nameEl);
+      top.appendChild(idWrap);
       top.appendChild(statusEl);
 
       const track = document.createElement('div');
@@ -2353,7 +2860,11 @@
     const yearDone = getYearTotalDone();
     const yearPct = (yearDone / totalYearTarget) * 100;
 
+    el.autoSaveVideosCheckbox.checked = Boolean(settings.autoSaveVideos);
+
     el.userChipName.textContent = profile ? profile.name : 'Setup';
+    renderAvatarNode(el.userChipAvatar, el.userChipInitial, getActiveAvatar(profile), profile ? profile.name : 'Setup');
+
     if (settings.serverCode) {
       el.menuFriendsBadge.textContent = settings.serverCode;
       el.menuFriendsBadge.classList.remove('hidden');
@@ -2374,7 +2885,7 @@
       el.seasonBadge.textContent = 'TEST MODE';
       el.seasonBadge.classList.add('test-mode');
       el.statsGoalLabel.textContent = 'TEST PROGRESS';
-      el.dateLabel.textContent = `Custom target: ${testTarget} ${testTarget === 1 ? 'rep' : 'reps'} · Auto-record & stop`;
+      el.dateLabel.textContent = `Custom target: ${testTarget} ${testTarget === 1 ? 'rep' : 'reps'} · Auto-stop`;
     } else if (pre) {
       el.seasonBadge.textContent = 'Pre-2027';
       el.seasonBadge.classList.add('preseason');
@@ -2452,14 +2963,20 @@
   function renderSettingsView() {
     el.soundToggleBtn.textContent = settings.muted ? 'Sound: OFF' : 'Sound: ON';
     el.settingsProfileName.textContent = profile ? profile.name : 'Not enrolled';
-    el.settingsDeviceId.textContent = `Device ID: ${deviceId.slice(0, 12)}…`;
-    if (profile && profile.faceThumb) {
-      el.profileThumbImg.src = profile.faceThumb;
-      el.profileThumbImg.classList.remove('hidden');
+    if (profile && profile.email) {
+      el.settingsProfileEmail.textContent = profile.email;
+      el.settingsProfileEmail.classList.remove('hidden');
     } else {
-      el.profileThumbImg.classList.add('hidden');
+      el.settingsProfileEmail.classList.add('hidden');
     }
+    const syncLabel = profile && profile.firebaseSynced ? ' · Firebase synced' : ' · Local only';
+    el.settingsDeviceId.textContent = `ID: ${getUserKey().slice(0, 12)}…${syncLabel}`;
+    renderAvatarNode(el.profileThumbImg, el.profileInitialFallback, getActiveAvatar(profile), profile ? profile.name : '?');
+
+    el.useFacePhotoBtn.disabled = !(profile && safeAvatarUrl(profile.faceThumb || ''));
+    el.removeAvatarBtn.disabled = !(profile && safeAvatarUrl(profile.avatar || ''));
     el.dbUrlInput.value = settings.dbUrl || '';
+    el.apiKeyInput.value = settings.firebaseApiKey || '';
     el.settingsFeedback.textContent = '';
   }
 
@@ -2482,7 +2999,7 @@
     postureGraceCount = 0;
     resetRepAnchor();
     el.liveSetReps.textContent = '0';
-    el.livePhase.textContent = 'UP';
+    updatePhaseDisplay(isRunning && countdownDone ? 'UP' : 'LOCKED', !(isRunning && countdownDone));
     updateLiveLeftReadout();
     updateFullscreenHud();
   }
@@ -2590,16 +3107,64 @@
     }, 'image/png');
   }
 
-  // ---- Upgraded Onboarding (Name -> 2-Part Face Scan w/ Liveness -> Body Scan) ----
-  function showOnboarding() {
+  // ---- Onboarding Step 1: Firebase Account Registration / Sign In ----
+  function refreshOnboardingAuthUI() {
+    const dbUrl = getActiveDbUrl();
+    const apiKey = getActiveApiKey();
+    const emailMode = Boolean(apiKey);
+    const isReg = obAuthMode === 'register';
+
+    el.obTabRegister.classList.toggle('active', isReg);
+    el.obTabRegister.setAttribute('aria-selected', String(isReg));
+    el.obTabLogin.classList.toggle('active', !isReg);
+    el.obTabLogin.setAttribute('aria-selected', String(!isReg));
+
+    el.obAvatarPickerRow.classList.toggle('hidden', !isReg);
+    el.obNameWrap.classList.toggle('hidden', emailMode && !isReg);
+    el.obEmailWrap.classList.toggle('hidden', !emailMode);
+
+    if (emailMode) {
+      el.obPassLabel.textContent = 'PASSWORD (6+ CHARS)';
+      el.obPassInput.setAttribute('inputmode', 'text');
+      el.obPassInput.placeholder = isReg ? 'Create a password' : 'Your password';
+      el.obPassInput.autocomplete = isReg ? 'new-password' : 'current-password';
+    } else {
+      el.obPassLabel.textContent = isReg ? 'RECOVERY PIN (4–8 DIGITS, FOR SIGN IN)' : 'RECOVERY PIN';
+      el.obPassInput.setAttribute('inputmode', 'numeric');
+      el.obPassInput.placeholder = 'e.g. 4821';
+      el.obPassInput.autocomplete = isReg ? 'new-password' : 'current-password';
+    }
+
+    el.obFbDbUrlInput.value = settings.dbUrl || '';
+    el.obFbApiKeyInput.value = settings.firebaseApiKey || '';
+
+    if (dbUrl) {
+      el.obStep1Subtitle.textContent = emailMode
+        ? (isReg ? 'Register with Firebase Auth before scanning your face.' : 'Sign in with your Firebase account.')
+        : (isReg ? 'Register your username on Firebase before scanning your face.' : 'Sign in with your username and recovery PIN.');
+      el.obNextToFaceBtn.textContent = isReg ? 'Register & Continue' : 'Sign In & Continue';
+      el.obSkipFirebaseBtn.classList.add('hidden');
+      el.obFbCfgStatus.textContent = emailMode ? 'Connected: Firebase Auth + RTDB' : 'Connected: Firebase Realtime Database';
+    } else {
+      el.obStep1Subtitle.textContent = 'Add your Firebase URL below to register online, or continue offline for now.';
+      el.obNextToFaceBtn.textContent = 'Continue to Face Scan';
+      el.obSkipFirebaseBtn.classList.remove('hidden');
+      el.obFbCfgStatus.textContent = 'Not connected yet — open Firebase connection above to paste your URL.';
+    }
+    el.obStep1Err.classList.add('hidden');
+    renderAvatarNode(el.obAvatarPreview, el.obAvatarPlaceholder, obDraftAvatar, el.obNameInput.value || '?');
+  }
+
+  function showOnboarding(startStep = 1) {
     if (isRunning) stopCamera(false);
     stopOnboardingCamera();
-    if (!el.obNameInput.value.trim()) {
-      const oldName = getOldProfileName();
-      if (oldName) el.obNameInput.value = oldName;
-    }
+    const legacy = getLegacyProfileInfo();
+    if (!el.obNameInput.value.trim() && legacy.name) el.obNameInput.value = legacy.name;
+    if (!obDraftAvatar && legacy.avatar) obDraftAvatar = legacy.avatar;
+
     el.onboardingScreen.classList.remove('hidden');
-    showOnboardingStep(1);
+    refreshOnboardingAuthUI();
+    showOnboardingStep(startStep);
   }
 
   function showOnboardingStep(step) {
@@ -2615,518 +3180,33 @@
     });
   }
 
-  function stopOnboardingCamera() {
-    obSessionId += 1;
-    obScanMode = null;
-    obFaceSubPhase = 'straight';
-    obTurnFrames = 0;
-    if (obRafId) { cancelAnimationFrame(obRafId); obRafId = null; }
-    if (obStream) { obStream.getTracks().forEach((t) => t.stop()); obStream = null; }
-    el.obFaceVideo.srcObject = null;
-    el.obBodyVideo.srcObject = null;
-    obFaceCtx.clearRect(0, 0, el.obFaceCanvas.width, el.obFaceCanvas.height);
-    obBodyCtx.clearRect(0, 0, el.obBodyCanvas.width, el.obBodyCanvas.height);
-  }
+  async function handleStep1Submit() {
+    el.obStep1Err.classList.add('hidden');
+    const dbUrl = getActiveDbUrl();
+    const apiKey = getActiveApiKey();
+    const emailMode = Boolean(apiKey);
+    const isReg = obAuthMode === 'register';
 
-  async function startOnboardingScan(mode) {
-    initAudio();
-    stopOnboardingCamera();
-    obScanMode = mode;
-    obSamples = [];
-    obFaceSubPhase = 'straight';
-    obFaceBaseYaw = 0;
-    obTurnFrames = 0;
-    const token = ++obSessionId;
+    const name = el.obNameInput.value.trim();
+    const slug = slugifyUsername(name);
+    const email = el.obEmailInput.value.trim().toLowerCase();
+    const pass = el.obPassInput.value;
 
-    const videoEl = mode === 'face' ? el.obFaceVideo : el.obBodyVideo;
-    const canvasEl = mode === 'face' ? el.obFaceCanvas : el.obBodyCanvas;
-    const ctxEl = mode === 'face' ? obFaceCtx : obBodyCtx;
-    const pillEl = mode === 'face' ? el.obFacePill : el.obBodyPill;
-    const hintEl = mode === 'face' ? el.obFaceHint : el.obBodyHint;
+    if (!dbUrl) {
+      el.obStep1Err.textContent = 'Paste your Firebase Realtime Database URL under "Firebase connection" above, or tap "Continue offline for now".';
+      el.obStep1Err.classList.remove('hidden');
+      el.obFirebaseDetails.open = true;
+      return;
+    }
 
-    pillEl.textContent = 'Opening camera…';
-    hintEl.textContent = 'Loading on-device AI…';
-
-    try {
-      const s = await getCameraStream('user');
-      if (token !== obSessionId) { s.getTracks().forEach((t) => t.stop()); return; }
-      obStream = s;
-      videoEl.srcObject = s;
-      videoEl.playsInline = true;
-      videoEl.muted = true;
-      await waitForVideoReady(videoEl, 3000);
-      try { await videoEl.play(); } catch (_) {}
-      canvasEl.width = videoEl.videoWidth || 640;
-      canvasEl.height = videoEl.videoHeight || 480;
-
-      const det = await ensureDetector();
-      if (token !== obSessionId) return;
-      if (!det) {
-        pillEl.textContent = aiStatus;
-        hintEl.textContent = 'AI model failed to load. Check internet connection and try again.';
+    if (emailMode) {
+      if (isReg && slug.length < 2) {
+        el.obStep1Err.textContent = 'Enter a username (at least 2 letters or numbers).';
+        el.obStep1Err.classList.remove('hidden');
         return;
       }
-
-      const tick = async () => {
-        if (token !== obSessionId || !obScanMode) return;
-        if (videoEl.readyState >= 2 && videoEl.videoWidth > 0 && !obDetecting) {
-          if (canvasEl.width !== videoEl.videoWidth || canvasEl.height !== videoEl.videoHeight) {
-            canvasEl.width = videoEl.videoWidth;
-            canvasEl.height = videoEl.videoHeight;
-          }
-          obDetecting = true;
-          try {
-            const poses = await det.estimatePoses(videoEl, { flipHorizontal: false });
-            if (token !== obSessionId) return;
-            const kps = poses[0]?.keypoints || [];
-            ctxEl.clearRect(0, 0, canvasEl.width, canvasEl.height);
-
-            if (mode === 'face') {
-              if (obFaceSubPhase === 'straight') {
-                const res = extractFaceSample(videoEl, kps, false);
-                if (res.ok) {
-                  // Reject inconsistent frames during enrollment (e.g., someone else stepping in)
-                  if (obSamples.length > 0) {
-                    const prevMean = {
-                      lumaVec: normalizeZeroMean(avgVectors(obSamples.map((x) => x.lumaVec))),
-                      gradVec: normalizeUnit(avgVectors(obSamples.map((x) => x.gradVec))),
-                      bands: avgVectors(obSamples.map((x) => x.bands)),
-                      noseDropRatio: obSamples[0].noseDropRatio,
-                      earToEyeRatio: obSamples[0].earToEyeRatio
-                    };
-                    if (compareFaceToProfile(res.sample, prevMean).total < 0.65) {
-                      obSamples = [];
-                      pillEl.textContent = 'Hold steady';
-                      hintEl.textContent = 'Face changed — stay centered and hold still.';
-                      obRafId = requestAnimationFrame(tick);
-                      return;
-                    }
-                  }
-                  obSamples.push(res.sample);
-                  pillEl.textContent = `Straight ${obSamples.length}/${FACE_ENROLL_STRAIGHT_FRAMES}`;
-                  hintEl.textContent = 'Look straight and hold still…';
-                  if (obSamples.length >= FACE_ENROLL_STRAIGHT_FRAMES) {
-                    obDraftFace = {
-                      lumaVec: normalizeZeroMean(avgVectors(obSamples.map((x) => x.lumaVec))),
-                      gradVec: normalizeUnit(avgVectors(obSamples.map((x) => x.gradVec))),
-                      bands: avgVectors(obSamples.map((x) => x.bands)),
-                      noseDropRatio: obSamples.reduce((a, b) => a + b.noseDropRatio, 0) / obSamples.length,
-                      earToEyeRatio: (() => {
-                        const ears = obSamples.map((x) => x.earToEyeRatio).filter((v) => v !== null);
-                        return ears.length ? ears.reduce((a, b) => a + b, 0) / ears.length : null;
-                      })()
-                    };
-                    obDraftFaceThumb = obSamples[obSamples.length - 1].thumb;
-                    obFaceBaseYaw = obSamples.reduce((a, b) => a + b.signedYaw, 0) / obSamples.length;
-                    obFaceSubPhase = 'turn';
-                    obTurnFrames = 0;
-                    playTone(620, 90, 0, 'sine', 0.12);
-                    pillEl.textContent = 'Turn head';
-                    hintEl.textContent = 'Now turn your head slightly left or right for liveness check.';
-                    el.obFaceInstructions.textContent = 'Liveness check: gently turn your head slightly left or right while staying in the oval.';
-                  }
-                } else {
-                  pillEl.textContent = 'Align face';
-                  hintEl.textContent = res.reason;
-                }
-              } else {
-                // Stage 2: slight left/right turn liveness check
-                const res = extractFaceSample(videoEl, kps, true);
-                if (res.ok) {
-                  const yawDelta = Math.abs(res.sample.signedYaw - obFaceBaseYaw);
-                  const stillSimilar = compareFaceToProfile(res.sample, obDraftFace).lumaSim >= 0.30;
-                  if (yawDelta >= 0.22 && stillSimilar) {
-                    obTurnFrames += 1;
-                    pillEl.textContent = `Liveness ${obTurnFrames}/${FACE_ENROLL_TURN_FRAMES}`;
-                    hintEl.textContent = 'Hold that angle…';
-                    if (obTurnFrames >= FACE_ENROLL_TURN_FRAMES) {
-                      playVerifiedSound();
-                      showOnboardingStep(3);
-                      return;
-                    }
-                  } else if (!stillSimilar) {
-                    obTurnFrames = 0;
-                    hintEl.textContent = 'Keep the same person inside the oval and turn gently.';
-                  } else {
-                    hintEl.textContent = 'Turn your head a bit more to the left or right.';
-                  }
-                } else {
-                  hintEl.textContent = res.reason;
-                }
-              }
-            } else {
-              const res = extractBodySample(videoEl, kps);
-              drawSkeletonOn(ctxEl, canvasEl.width, canvasEl.height, kps, true, res.ok ? '#22c55e' : '#f59e0b');
-              if (res.ok) {
-                if (obSamples.length > 0) {
-                  const refS = obSamples[0].shoulderToTorso;
-                  const refT = obSamples[0].torsoToThigh;
-                  const diffS = Math.abs(res.sample.shoulderToTorso - refS) / Math.max(0.01, refS);
-                  const diffT = Math.abs(res.sample.torsoToThigh - refT) / Math.max(0.01, refT);
-                  if (diffS > 0.28 || diffT > 0.28) {
-                    obSamples = [];
-                    pillEl.textContent = 'Hold still';
-                    hintEl.textContent = 'Pose shifted — keep yourself steady in frame.';
-                    obRafId = requestAnimationFrame(tick);
-                    return;
-                  }
-                }
-                obSamples.push(res.sample);
-                pillEl.textContent = `Scanning ${obSamples.length}/${BODY_ENROLL_FRAMES}`;
-                hintEl.textContent = 'Hold pose…';
-                if (obSamples.length >= BODY_ENROLL_FRAMES) {
-                  const avgField = (key) => {
-                    const vals = obSamples.map((x) => x[key]).filter((v) => v !== null);
-                    return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
-                  };
-                  obDraftBody = {
-                    shoulderToTorso: avgField('shoulderToTorso'),
-                    torsoToThigh: avgField('torsoToThigh'),
-                    upperToForearm: avgField('upperToForearm'),
-                    thighToShin: avgField('thighToShin')
-                  };
-                  saveProfile({
-                    version: 2,
-                    name: obDraftName,
-                    face: obDraftFace,
-                    faceThumb: obDraftFaceThumb,
-                    body: obDraftBody,
-                    enrolledAt: Date.now()
-                  });
-                  playVerifiedSound();
-                  stopOnboardingCamera();
-                  el.onboardingScreen.classList.add('hidden');
-                  renderStats();
-                  syncMemberToServer();
-                  showNotice(`Security profile saved for ${obDraftName}. You're ready to start!`);
-                  return;
-                }
-              } else {
-                pillEl.textContent = 'Step back';
-                hintEl.textContent = res.reason;
-              }
-            }
-          } catch (_) {
-          } finally {
-            obDetecting = false;
-          }
-        }
-        obRafId = requestAnimationFrame(tick);
-      };
-      obRafId = requestAnimationFrame(tick);
-    } catch (err) {
-      pillEl.textContent = 'Cam error';
-      hintEl.textContent = `Could not open camera (${err.name || err.message}). Allow camera permission and retry.`;
-    }
-  }
-
-  // ---- Shared Action Handlers (Regular & Fullscreen Buttons) ----
-  async function handleFlipCamera() {
-    if (isStartingCamera) return;
-    const preserveVerified = isRunning && sessionVerified;
-    const preserveReps = liveSetReps;
-    facingMode = facingMode === 'user' ? 'environment' : 'user';
-    if (isRunning) {
-      stopCamera(false);
-      liveSetReps = preserveReps;
-      el.liveSetReps.textContent = String(liveSetReps);
-      updateLiveLeftReadout();
-      await startCamera(preserveVerified);
-    }
-  }
-
-  function handleSaveSet() {
-    if (liveSetReps <= 0) {
-      if (!isRunning) showNotice('No reps counted in this set yet.', true);
-      else setPostureBanner('No reps to save yet', '');
-      return;
-    }
-    const savedReps = liveSetReps;
-    if (isTestMode) {
-      testDone += savedReps;
-      showNotice(`Saved ${savedReps} test ${savedReps === 1 ? 'rep' : 'reps'} (${testDone}/${testTarget}).`);
-    } else {
-      logReps(savedReps, 'camera');
-      showNotice(`Saved ${savedReps} ${savedReps === 1 ? 'rep' : 'reps'} to today's log.`);
-    }
-    if (isRecording) stopRecording(true, savedReps);
-    resetCounterState();
-    renderStats();
-    if (isRunning && countdownDone && typeof MediaRecorder !== 'undefined') {
-      startAutoRecording();
-    }
-  }
-
-  function handleResetSet() {
-    if (liveSetReps > 0 && !confirm(`Reset current set (${liveSetReps} reps)?`)) return;
-    clearNotice();
-    if (isRecording) stopRecording(false, 0);
-    resetCounterState();
-    if (isRunning && countdownDone && typeof MediaRecorder !== 'undefined') {
-      startAutoRecording();
-    }
-  }
-
-  // ---- Event Listeners ----
-  el.menuToggleBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    const isHidden = el.dropdownMenu.classList.toggle('hidden');
-    el.menuToggleBtn.setAttribute('aria-expanded', String(!isHidden));
-  });
-
-  document.addEventListener('click', (e) => {
-    if (!el.dropdownMenu.classList.contains('hidden') && !el.dropdownMenu.contains(e.target) && e.target !== el.menuToggleBtn) {
-      closeMenu();
-    }
-  });
-
-  document.querySelectorAll('.menu-item[data-view]').forEach((btn) => {
-    btn.addEventListener('click', () => switchView(btn.getAttribute('data-view')));
-  });
-
-  el.backFromHistoryBtn.addEventListener('click', () => switchView('counter'));
-  el.backFromJoinBtn.addEventListener('click', () => switchView('counter'));
-  el.backFromFriendsBtn.addEventListener('click', () => switchView('counter'));
-  el.backFromSettingsBtn.addEventListener('click', () => switchView('counter'));
-  el.openJoinFromFriendsBtn.addEventListener('click', () => switchView('join'));
-  el.goToFriendsFromJoinBtn.addEventListener('click', () => switchView('friends'));
-
-  el.closeVideoModalBtn.addEventListener('click', closeVideoModal);
-  el.videoModal.addEventListener('click', (e) => { if (e.target === el.videoModal) closeVideoModal(); });
-
-  // Onboarding
-  el.obNextToFaceBtn.addEventListener('click', () => {
-    const clean = el.obNameInput.value.trim();
-    if (!clean) {
-      el.obStep1Err.textContent = 'Please enter your name to continue.';
-      el.obStep1Err.classList.remove('hidden');
-      return;
-    }
-    el.obStep1Err.classList.add('hidden');
-    obDraftName = clean;
-    showOnboardingStep(2);
-  });
-  el.obBackToNameBtn.addEventListener('click', () => showOnboardingStep(1));
-  el.obBackToFaceBtn.addEventListener('click', () => showOnboardingStep(2));
-  el.obStartFaceScanBtn.addEventListener('click', () => startOnboardingScan('face'));
-  el.obStartBodyScanBtn.addEventListener('click', () => startOnboardingScan('body'));
-
-  // Counter camera buttons (both main view & fullscreen bar)
-  el.startCamBtn.addEventListener('click', () => {
-    if (isRunning) stopCamera(liveSetReps > 0, liveSetReps);
-    else startCamera(false);
-  });
-  el.flipCamBtn.addEventListener('click', handleFlipCamera);
-  el.fsFlipBtn.addEventListener('click', handleFlipCamera);
-  el.saveSetBtn.addEventListener('click', handleSaveSet);
-  el.fsSaveBtn.addEventListener('click', handleSaveSet);
-  el.resetSetBtn.addEventListener('click', handleResetSet);
-  el.fsResetBtn.addEventListener('click', handleResetSet);
-  el.fsStopBtn.addEventListener('click', () => {
-    const reps = liveSetReps;
-    if (reps > 0) {
-      if (isTestMode) testDone += reps;
-      else logReps(reps, 'camera');
-    }
-    stopCamera(reps > 0, reps);
-    resetCounterState();
-    renderStats();
-  });
-
-  el.proofCardBtn.addEventListener('click', generateProofCard);
-
-  // Manual reps
-  function handleManualAdd() {
-    if (isTestMode) return;
-    initAudio();
-    const clean = Math.floor(Number(el.manualRepsInput.value));
-    if (!Number.isFinite(clean) || clean < 1 || clean > 1000) {
-      showNotice('Enter a whole number between 1 and 1000.', true);
-      return;
-    }
-    const today = new Date();
-    const prevDone = getTotalForKey(toDateKey(today));
-    const target = getDailyTargetForDate(today);
-    if (logReps(clean, 'manual')) {
-      el.manualRepsInput.value = '';
-      if (prevDone < target && prevDone + clean >= target) {
-        playRepSound(true);
-        showNotice(`Daily goal complete (${prevDone + clean}/${target})!`);
+      if (!email || !email.includes('@')) {
+        el.obStep1Err.textContent = 'Enter a valid email address.';
+        el.obStep1Err.classList.remove('hidden');
+        return;
       }
-    }
-  }
-  el.addManualBtn.addEventListener('click', handleManualAdd);
-  el.manualRepsInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') handleManualAdd(); });
-
-  // Test mode
-  function applyTestTargetValue(rawVal) {
-    const clean = Math.floor(Number(rawVal));
-    if (!Number.isFinite(clean) || clean < 1 || clean > 500) {
-      showNotice('Enter a whole number between 1 and 500 for Test Mode.', true);
-      return;
-    }
-    testTarget = clean;
-    testDone = 0;
-    el.testTargetInput.value = String(clean);
-    resetCounterState();
-    clearNotice();
-    renderStats();
-    showNotice(`Test Mode set to ${clean} ${clean === 1 ? 'rep' : 'reps'}. Tap Start Camera to test.`);
-  }
-  el.testModeToggleBtn.addEventListener('click', () => {
-    if (isRunning) stopCamera(false);
-    resetCounterState();
-    clearNotice();
-    isTestMode = !isTestMode;
-    if (isTestMode) {
-      testDone = 0;
-      const val = Math.floor(Number(el.testTargetInput.value));
-      testTarget = Number.isFinite(val) && val >= 1 && val <= 500 ? val : 3;
-      el.testTargetInput.value = String(testTarget);
-      showNotice(`Test Mode active (target: ${testTarget}). Real 2027 stats are untouched.`);
-    }
-    renderStats();
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  });
-  el.applyTestTargetBtn.addEventListener('click', () => applyTestTargetValue(el.testTargetInput.value));
-  el.testTargetInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') applyTestTargetValue(el.testTargetInput.value); });
-  document.querySelectorAll('.quick-target-btn').forEach((btn) => {
-    btn.addEventListener('click', () => applyTestTargetValue(btn.getAttribute('data-target')));
-  });
-  el.resetTestBtn.addEventListener('click', () => {
-    if (isRunning) stopCamera(false);
-    testDone = 0;
-    resetCounterState();
-    clearNotice();
-    renderStats();
-  });
-
-  // Join via Code
-  el.serverCodeInput.addEventListener('input', (e) => {
-    e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
-  });
-  el.createServerBtn.addEventListener('click', handleCreateServer);
-  el.joinServerBtn.addEventListener('click', handleJoinServer);
-  el.copyServerCodeBtn.addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(settings.serverCode); el.joinFeedback.textContent = `Copied ${settings.serverCode}!`; }
-    catch (_) { el.joinFeedback.textContent = `Share code: ${settings.serverCode}`; }
-  });
-  el.leaveServerBtn.addEventListener('click', () => {
-    if (!confirm(`Leave server ${settings.serverCode}? Your personal logs and History videos stay saved.`)) return;
-    settings.serverCode = '';
-    saveSettings();
-    renderJoinView();
-    renderStats();
-    el.joinFeedback.textContent = 'Left server.';
-  });
-
-  el.refreshFriendsBtn.addEventListener('click', renderFriendsView);
-
-  // Settings
-  el.soundToggleBtn.addEventListener('click', () => {
-    initAudio();
-    settings.muted = !settings.muted;
-    saveSettings();
-    renderSettingsView();
-  });
-  el.rescanProfileBtn.addEventListener('click', () => {
-    if (!confirm('Re-scan your name, face, and body? Your pushup logs and History videos will NOT be deleted.')) return;
-    localStorage.removeItem(PROFILE_KEY);
-    profile = null;
-    obDraftName = '';
-    obDraftFace = null;
-    obDraftFaceThumb = '';
-    obDraftBody = null;
-    el.obNameInput.value = '';
-    switchView('counter');
-    showOnboarding();
-  });
-  el.saveDbUrlBtn.addEventListener('click', () => {
-    const clean = sanitizeDbUrl(el.dbUrlInput.value);
-    if (!clean.startsWith('https://')) {
-      el.settingsFeedback.textContent = 'Enter a valid https:// Firebase Realtime Database URL.';
-      return;
-    }
-    settings.dbUrl = clean;
-    saveSettings();
-    el.settingsFeedback.textContent = 'Server Sync URL saved!';
-    syncMemberToServer();
-  });
-  el.clearDbUrlBtn.addEventListener('click', () => {
-    settings.dbUrl = '';
-    el.dbUrlInput.value = '';
-    saveSettings();
-    el.settingsFeedback.textContent = 'Server Sync URL cleared.';
-  });
-  el.exportBtn.addEventListener('click', () => {
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `pushup365-backup-${toDateKey(new Date())}.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 5000);
-  });
-  el.importFileInput.addEventListener('change', async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const parsed = JSON.parse(await file.text());
-      if (!parsed || typeof parsed.logs !== 'object' || parsed.logs === null || Array.isArray(parsed.logs)) {
-        throw new Error('Invalid backup format');
-      }
-      let importedCount = 0;
-      for (const [k, entries] of Object.entries(parsed.logs)) {
-        if (!DATE_KEY_RE.test(k) || !Array.isArray(entries)) continue;
-        const existing = data.logs[k] || [];
-        const seenTs = new Set(existing.map((x) => x.ts));
-        for (const item of entries) {
-          if (!item || typeof item !== 'object') continue;
-          const reps = Math.floor(Number(item.reps));
-          const ts = Number(item.ts);
-          if (!Number.isFinite(reps) || reps < 1 || reps > 5000) continue;
-          if (!Number.isFinite(ts) || ts <= 0 || seenTs.has(ts)) continue;
-          existing.push({ reps, ts, mode: item.mode === 'manual' ? 'manual' : 'camera' });
-          seenTs.add(ts);
-          importedCount += 1;
-        }
-        existing.sort((a, b) => a.ts - b.ts);
-        data.logs[k] = existing;
-      }
-      saveData();
-      renderStats();
-      syncMemberToServer();
-      el.settingsFeedback.textContent = `Imported ${importedCount} new ${importedCount === 1 ? 'set' : 'sets'}.`;
-    } catch (err) {
-      el.settingsFeedback.textContent = `Import failed: ${err.message || err}`;
-    } finally {
-      e.target.value = '';
-    }
-  });
-  el.clearTodayBtn.addEventListener('click', () => {
-    const key = toDateKey(new Date());
-    if (!(data.logs[key]?.length)) return;
-    if (!confirm(`Clear all real sets logged for ${key}?`)) return;
-    delete data.logs[key];
-    saveData();
-    renderStats();
-    syncMemberToServer();
-    el.settingsFeedback.textContent = `Cleared sets for ${key}.`;
-  });
-
-  // ---- Service Worker Registration ----
-  if ('serviceWorker' in navigator) {
-    window.addEventListener('load', () => {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
-    });
-  }
-
-  // ---- Init ----
-  renderStats();
-  updateHistoryBadge();
-  if (!profile) {
-    showOnboarding();
-  } else {
-    syncMemberToServer();
-  }
-})();
