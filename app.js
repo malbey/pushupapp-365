@@ -3,7 +3,7 @@
 
   // Paste your Firebase Realtime Database URL here (no trailing slash).
   // Kept strictly inside code so it is never visible in the Settings menu.
-  const FIREBASE_DB_URL = '';
+  const FIREBASE_DB_URL = 'https://YOUR-PROJECT-ID-default-rtdb.YOUR-REGION.firebasedatabase.app';
 
   const KEYS = {
     PROFILE: 'pushup365_profile_v3',
