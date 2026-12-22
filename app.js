@@ -2,6 +2,7 @@
   'use strict';
 
   // If you already added your Firebase Realtime Database URL, paste it back inside the quotes below:
+  const FIREBASE_DB_URL = 'https://YOUR-PROJECT-ID-default-rtdb.YOUR-REGION.firebasedatabase.app';
   const DEFAULT_SERVER_DB_URL = '';
 
   // ---- Config & Constants ----
