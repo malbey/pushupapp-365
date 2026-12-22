@@ -1,22 +1,33 @@
-const CACHE_NAME = 'pushup365-v11';
+const CACHE_NAME = 'pushup365-v12';
 const APP_SHELL = [
   './',
   './index.html',
   './styles.css',
   './app.js',
+  './pushup-agent.js',
   './manifest.json'
+];
+const OPTIONAL_ASSETS = [
+  './models/pushup_agent.json'
 ];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) =>
-      Promise.all(
-        APP_SHELL.map((url) =>
+      Promise.all([
+        ...APP_SHELL.map((url) =>
           fetch(new Request(url, { cache: 'reload' })).then((res) => {
             if (res.ok) return cache.put(url, res);
           })
+        ),
+        ...OPTIONAL_ASSETS.map((url) =>
+          fetch(new Request(url, { cache: 'reload' }))
+            .then((res) => {
+              if (res.ok) return cache.put(url, res);
+            })
+            .catch(() => {})
         )
-      )
+      ])
     )
   );
   self.skipWaiting();
@@ -36,8 +47,13 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
 
+  const isModelJson = url.pathname.endsWith('/models/pushup_agent.json');
+  const networkFetch = isModelJson
+    ? fetch(new Request(event.request.url, { cache: 'no-cache' }))
+    : fetch(event.request);
+
   event.respondWith(
-    fetch(event.request)
+    networkFetch
       .then((response) => {
         if (response && response.ok) {
           const copy = response.clone();
