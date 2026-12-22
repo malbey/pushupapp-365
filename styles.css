@@ -290,13 +290,18 @@ h2 { margin: 0; font-size: 1.05rem; font-weight: 700; }
   display: block;
   pointer-events: none;
   z-index: 1;
+  background: transparent;
 }
 
-/* Fill entire screen edge-to-edge while preserving 1:1 canvas/video alignment */
-.stage.fullscreen-active .hidden-video,
-.stage.fullscreen-active #canvas {
+/* Fill entire screen edge-to-edge while keeping #canvas transparent over the video */
+.stage.fullscreen-active .hidden-video {
   object-fit: cover;
   background: #000;
+}
+
+.stage.fullscreen-active #canvas {
+  object-fit: cover;
+  background: transparent;
 }
 
 .camera-hint {
