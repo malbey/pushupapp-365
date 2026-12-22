@@ -14,31 +14,32 @@
   const PRE_SEASON_TARGET = 10;
 
   // Rep & Posture Thresholds (Front-view knees-free + Side-view)
-  const SIDE_DOWN_ANGLE = 105;
-  const SIDE_UP_ANGLE = 148;
-  const FRONT_DOWN_ANGLE = 114;
-  const FRONT_UP_ANGLE = 136;
-  const MIN_CONF = 0.30;
+ // Rep & Posture Thresholds (Front-view knees-free + Side-view)
+  const SIDE_DOWN_ANGLE = 115;
+  const SIDE_UP_ANGLE = 142;
+  const FRONT_DOWN_ANGLE = 122;
+  const FRONT_UP_ANGLE = 138;
+  const MIN_CONF = 0.25;
   const HOLD_FRAMES = 2;
-  const ARM_SWITCH_MARGIN = 0.15;
+  const ARM_SWITCH_MARGIN = 0.25;
   const MIN_REP_INTERVAL_MS = 450;
   const AUTO_STOP_DELAY_MS = 1200;
-  const POSTURE_GRACE_FRAMES = 8;
-  const MAX_SIDE_TORSO_ANGLE_DEG = 52;
-  const MIN_SIDE_HIP_ANGLE_DEG = 115;
-  const MAX_FRONT_STANDING_RATIO = 1.48; // hipBelowShoulder / shoulderWidth (> ~1.5 is upright standing)
-  const FRONT_SHOULDER_DROP_FACTOR = 0.14;
-  const SIDE_SHOULDER_DROP_FACTOR = 0.12;
+  const POSTURE_GRACE_FRAMES = 10;
+  const SIDE_ENTER_TORSO_DEG = 42;
+  const SIDE_EXIT_TORSO_DEG = 58;
+  const MIN_SIDE_HIP_ANGLE_DEG = 105;
+  const MAX_FRONT_STANDING_RATIO = 1.62;
+  const FRONT_SHOULDER_DROP_FACTOR = 0.10;
+  const SIDE_SHOULDER_DROP_FACTOR = 0.10;
   const COUNTDOWN_SECONDS = 3;
 
-  // Upgraded Face Security Thresholds
-  const FACE_ENROLL_STRAIGHT_FRAMES = 6;
+  // Face Security Thresholds (Eye-aligned matching)
+  const FACE_ENROLL_STRAIGHT_FRAMES = 5;
   const FACE_ENROLL_TURN_FRAMES = 2;
   const BODY_ENROLL_FRAMES = 6;
-  const FACE_MATCH_THRESHOLD = 0.70;
-  const FACE_LUMA_MIN_SIM = 0.48;
-  const FACE_MATCH_FRAMES_REQUIRED = 4;
-
+  const FACE_MATCH_THRESHOLD = 0.58;
+  const FACE_LUMA_MIN_SIM = 0.30;
+  const FACE_MATCH_FRAMES_REQUIRED = 3;
   const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
   const SERVER_CODE_RE = /^[A-Z0-9]{6}$/;
 
@@ -82,6 +83,7 @@
   let aiErrorCount = 0;
   let aiDisabled = false;
   let lastKeypoints = [];
+  let smoothedKeypoints = [];
 
   // Main Camera, Countdown & Verification
   let stream = null;
@@ -879,40 +881,59 @@
     return Boolean(kp && (kp.score || 0) >= conf);
   }
 
-  function extractFaceSample(videoEl, keypoints, allowTurnedYaw = false) {
+function extractFaceSample(videoEl, keypoints, allowTurnedYaw = false) {
     if (!videoEl.videoWidth || !videoEl.videoHeight) return { ok: false, reason: 'Waiting for camera…' };
     const m = kpMap(keypoints);
     const nose = m.nose;
     const le = m.left_eye;
     const re = m.right_eye;
+    const minScore = allowTurnedYaw ? 0.24 : 0.28;
 
-    if (!isValidKp(nose, 0.42) || !isValidKp(le, 0.42) || !isValidKp(re, 0.42)) {
+    if (!isValidKp(nose, minScore) || !isValidKp(le, minScore) || !isValidKp(re, minScore)) {
       return { ok: false, reason: 'Face not clearly visible' };
     }
 
-    const eyeDist = dist(le, re);
-    if (eyeDist < videoEl.videoWidth * 0.065) {
+    // Order eyes left-to-right in image space so roll stays near 0° (never ~180°)
+    const imgLeft = le.x <= re.x ? le : re;
+    const imgRight = le.x <= re.x ? re : le;
+    const eyeDist = dist(imgLeft, imgRight);
+    if (eyeDist < videoEl.videoWidth * 0.045) {
       return { ok: false, reason: 'Move closer to camera' };
     }
 
-    const midEyeX = (le.x + re.x) / 2;
-    const midEyeY = (le.y + re.y) / 2;
-    const signedYaw = (nose.x - midEyeX) / eyeDist;
-    if (!allowTurnedYaw && Math.abs(signedYaw) > 0.36) {
+    const roll = Math.atan2(imgRight.y - imgLeft.y, imgRight.x - imgLeft.x);
+    if (Math.abs(roll) > 0.78) {
+      return { ok: false, reason: 'Hold head more upright' };
+    }
+
+    const midEyeX = (imgLeft.x + imgRight.x) / 2;
+    const midEyeY = (imgLeft.y + imgRight.y) / 2;
+    const cosR = Math.cos(-roll);
+    const sinR = Math.sin(-roll);
+    const relNx = nose.x - midEyeX;
+    const relNy = nose.y - midEyeY;
+    const signedYaw = (relNx * cosR - relNy * sinR) / eyeDist;
+    const noseDropRatio = (relNx * sinR + relNy * cosR) / eyeDist;
+
+    if (!allowTurnedYaw && Math.abs(signedYaw) > 0.48) {
       return { ok: false, reason: 'Look straight at camera' };
     }
 
-    const boxSize = Math.round(eyeDist * 2.65);
-    const sx = Math.max(0, Math.round(midEyeX - boxSize / 2));
-    const sy = Math.max(0, Math.round(midEyeY - boxSize * 0.38));
-    const sw = Math.min(videoEl.videoWidth - sx, boxSize);
-    const sh = Math.min(videoEl.videoHeight - sy, boxSize);
-    if (sw < 36 || sh < 36) return { ok: false, reason: 'Center face inside oval' };
-
-    // 12x12 grayscale image for stronger identity signature + quality check
+    // Roll-aligned, neutral-padded 12x12 face patch (eyes pinned at (3.7, 4.6) and (8.3, 4.6))
+    const scale12 = 4.6 / eyeDist;
     sampleCanvas.width = 12;
     sampleCanvas.height = 12;
-    sampleCtx.drawImage(videoEl, sx, sy, sw, sh, 0, 0, 12, 12);
+    sampleCtx.save();
+    sampleCtx.fillStyle = '#808080';
+    sampleCtx.fillRect(0, 0, 12, 12);
+    sampleCtx.imageSmoothingEnabled = true;
+    sampleCtx.translate(6.0, 4.6);
+    sampleCtx.scale(scale12, scale12);
+    sampleCtx.rotate(-roll);
+    sampleCtx.translate(-midEyeX, -midEyeY);
+    sampleCtx.drawImage(videoEl, 0, 0, videoEl.videoWidth, videoEl.videoHeight);
+    sampleCtx.restore();
+
     const px = sampleCtx.getImageData(0, 0, 12, 12).data;
     const gray = [];
     let sum = 0;
@@ -922,8 +943,8 @@
       sum += g;
     }
     const mean = sum / gray.length;
-    if (mean < 28) return { ok: false, reason: 'Too dark — add light on your face' };
-    if (mean > 236) return { ok: false, reason: 'Too bright — reduce glare' };
+    if (mean < 20) return { ok: false, reason: 'Too dark — add light on your face' };
+    if (mean > 240) return { ok: false, reason: 'Too bright — reduce glare' };
 
     let varSum = 0;
     for (let i = 0; i < gray.length; i += 1) {
@@ -931,23 +952,107 @@
       varSum += d * d;
     }
     const std = Math.sqrt(varSum / gray.length);
-    if (std < 9) return { ok: false, reason: 'Low face contrast — adjust light' };
+    if (std < 6) return { ok: false, reason: 'Low face contrast — adjust light' };
 
     const lumaVec = normalizeZeroMean(gray);
 
-    // Compact horizontal + vertical edge-gradient descriptor (6x6 grid of dx, dy magnitudes = 72 dims)
+    // Smoothed 6x6 central-difference gradients (72 dims)
+    const blockMean = (yStart, yEnd, xStart, xEnd) => {
+      const y0 = Math.max(0, yStart), y1 = Math.min(12, yEnd);
+      const x0 = Math.max(0, xStart), x1 = Math.min(12, xEnd);
+      let s = 0, c = 0;
+      for (let y = y0; y < y1; y += 1) {
+        for (let x = x0; x < x1; x += 1) {
+          s += gray[y * 12 + x];
+          c += 1;
+        }
+      }
+      return c > 0 ? s / c : mean;
+    };
+
     const gradRaw = [];
     for (let gy = 0; gy < 6; gy += 1) {
       for (let gx = 0; gx < 6; gx += 1) {
         const y0 = gy * 2;
         const x0 = gx * 2;
-        const c = gray[y0 * 12 + x0];
-        const rx = gray[y0 * 12 + Math.min(11, x0 + 1)];
-        const dy = gray[Math.min(11, y0 + 1) * 12 + x0];
-        gradRaw.push(rx - c, dy - c);
+        const lVal = blockMean(y0, y0 + 2, x0 - 1, x0 + 1);
+        const rVal = blockMean(y0, y0 + 2, x0 + 1, x0 + 3);
+        const uVal = blockMean(y0 - 1, y0 + 1, x0, x0 + 2);
+        const dVal = blockMean(y0 + 1, y0 + 3, x0, x0 + 2);
+        gradRaw.push(rVal - lVal, dVal - uVal);
       }
     }
     const gradVec = normalizeUnit(gradRaw);
+
+    const bands = new Array(9).fill(0);
+    const counts = [0, 0, 0];
+    for (let y = 0; y < 12; y += 1) {
+      const b = Math.min(2, Math.floor(y / 4));
+      for (let x = 0; x < 12; x += 1) {
+        const idx = (y * 12 + x) * 4;
+        bands[b * 3] += px[idx] / 255;
+        bands[b * 3 + 1] += px[idx + 1] / 255;
+        bands[b * 3 + 2] += px[idx + 2] / 255;
+        counts[b] += 1;
+      }
+    }
+    for (let b = 0; b < 3; b += 1) {
+      bands[b * 3] /= counts[b];
+      bands[b * 3 + 1] /= counts[b];
+      bands[b * 3 + 2] /= counts[b];
+    }
+
+    let earToEyeRatio = null;
+    if (isValidKp(m.left_ear, 0.25) && isValidKp(m.right_ear, 0.25)) {
+      earToEyeRatio = dist(m.left_ear, m.right_ear) / eyeDist;
+    }
+
+    const scale96 = scale12 * 8;
+    sampleCanvas.width = 96;
+    sampleCanvas.height = 96;
+    sampleCtx.save();
+    sampleCtx.fillStyle = '#0b0f17';
+    sampleCtx.fillRect(0, 0, 96, 96);
+    sampleCtx.translate(48.0, 36.8);
+    sampleCtx.scale(scale96, scale96);
+    sampleCtx.rotate(-roll);
+    sampleCtx.translate(-midEyeX, -midEyeY);
+    sampleCtx.drawImage(videoEl, 0, 0, videoEl.videoWidth, videoEl.videoHeight);
+    sampleCtx.restore();
+    const thumb = sampleCanvas.toDataURL('image/jpeg', 0.68);
+
+    return {
+      ok: true,
+      sample: { lumaVec, gradVec, bands, noseDropRatio, earToEyeRatio, signedYaw, thumb }
+    };
+  }
+
+  function compareFaceToProfile(sample, savedFace) {
+    if (!sample || !savedFace) return { total: 0, lumaSim: 0 };
+    const lumaCorr = dotProduct(sample.lumaVec, savedFace.lumaVec);
+    const lumaSim = Math.max(0, Math.min(1, (lumaCorr + 0.05) / 0.90));
+
+    const gradCorr = dotProduct(sample.gradVec, savedFace.gradVec);
+    const gradSim = Math.max(0, Math.min(1, (gradCorr + 0.05) / 0.88));
+
+    const dropDiff = Math.abs(sample.noseDropRatio - savedFace.noseDropRatio);
+    let geomSim = Math.max(0, 1 - dropDiff / 0.60);
+    if (sample.earToEyeRatio !== null && savedFace.earToEyeRatio !== null) {
+      const earDiff = Math.abs(sample.earToEyeRatio - savedFace.earToEyeRatio);
+      const earSim = Math.max(0, 1 - earDiff / 1.15);
+      geomSim = geomSim * 0.55 + earSim * 0.45;
+    }
+
+    let sq = 0;
+    for (let i = 0; i < 9; i += 1) {
+      const d = sample.bands[i] - savedFace.bands[i];
+      sq += d * d;
+    }
+    const colorSim = Math.max(0, 1 - Math.sqrt(sq / 9) / 0.45);
+
+    const total = lumaSim * 0.48 + gradSim * 0.24 + geomSim * 0.18 + colorSim * 0.10;
+    return { total, lumaSim };
+  }
 
     // Coarse 3-band RGB signature (lower weight than structure)
     const bands = new Array(9).fill(0);
@@ -985,19 +1090,165 @@
     };
   }
 
+function extractFaceSample(videoEl, keypoints, allowTurnedYaw = false) {
+    if (!videoEl.videoWidth || !videoEl.videoHeight) return { ok: false, reason: 'Waiting for camera…' };
+    const m = kpMap(keypoints);
+    const nose = m.nose;
+    const le = m.left_eye;
+    const re = m.right_eye;
+    const minScore = allowTurnedYaw ? 0.24 : 0.28;
+
+    if (!isValidKp(nose, minScore) || !isValidKp(le, minScore) || !isValidKp(re, minScore)) {
+      return { ok: false, reason: 'Face not clearly visible' };
+    }
+
+    // Order eyes left-to-right in image space so roll stays near 0° (never ~180°)
+    const imgLeft = le.x <= re.x ? le : re;
+    const imgRight = le.x <= re.x ? re : le;
+    const eyeDist = dist(imgLeft, imgRight);
+    if (eyeDist < videoEl.videoWidth * 0.045) {
+      return { ok: false, reason: 'Move closer to camera' };
+    }
+
+    const roll = Math.atan2(imgRight.y - imgLeft.y, imgRight.x - imgLeft.x);
+    if (Math.abs(roll) > 0.78) {
+      return { ok: false, reason: 'Hold head more upright' };
+    }
+
+    const midEyeX = (imgLeft.x + imgRight.x) / 2;
+    const midEyeY = (imgLeft.y + imgRight.y) / 2;
+    const cosR = Math.cos(-roll);
+    const sinR = Math.sin(-roll);
+    const relNx = nose.x - midEyeX;
+    const relNy = nose.y - midEyeY;
+    const signedYaw = (relNx * cosR - relNy * sinR) / eyeDist;
+    const noseDropRatio = (relNx * sinR + relNy * cosR) / eyeDist;
+
+    if (!allowTurnedYaw && Math.abs(signedYaw) > 0.48) {
+      return { ok: false, reason: 'Look straight at camera' };
+    }
+
+    // Roll-aligned, neutral-padded 12x12 face patch (eyes pinned at (3.7, 4.6) and (8.3, 4.6))
+    const scale12 = 4.6 / eyeDist;
+    sampleCanvas.width = 12;
+    sampleCanvas.height = 12;
+    sampleCtx.save();
+    sampleCtx.fillStyle = '#808080';
+    sampleCtx.fillRect(0, 0, 12, 12);
+    sampleCtx.imageSmoothingEnabled = true;
+    sampleCtx.translate(6.0, 4.6);
+    sampleCtx.scale(scale12, scale12);
+    sampleCtx.rotate(-roll);
+    sampleCtx.translate(-midEyeX, -midEyeY);
+    sampleCtx.drawImage(videoEl, 0, 0, videoEl.videoWidth, videoEl.videoHeight);
+    sampleCtx.restore();
+
+    const px = sampleCtx.getImageData(0, 0, 12, 12).data;
+    const gray = [];
+    let sum = 0;
+    for (let i = 0; i < px.length; i += 4) {
+      const g = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+      gray.push(g);
+      sum += g;
+    }
+    const mean = sum / gray.length;
+    if (mean < 20) return { ok: false, reason: 'Too dark — add light on your face' };
+    if (mean > 240) return { ok: false, reason: 'Too bright — reduce glare' };
+
+    let varSum = 0;
+    for (let i = 0; i < gray.length; i += 1) {
+      const d = gray[i] - mean;
+      varSum += d * d;
+    }
+    const std = Math.sqrt(varSum / gray.length);
+    if (std < 6) return { ok: false, reason: 'Low face contrast — adjust light' };
+
+    const lumaVec = normalizeZeroMean(gray);
+
+    // Smoothed 6x6 central-difference gradients (72 dims)
+    const blockMean = (yStart, yEnd, xStart, xEnd) => {
+      const y0 = Math.max(0, yStart), y1 = Math.min(12, yEnd);
+      const x0 = Math.max(0, xStart), x1 = Math.min(12, xEnd);
+      let s = 0, c = 0;
+      for (let y = y0; y < y1; y += 1) {
+        for (let x = x0; x < x1; x += 1) {
+          s += gray[y * 12 + x];
+          c += 1;
+        }
+      }
+      return c > 0 ? s / c : mean;
+    };
+
+    const gradRaw = [];
+    for (let gy = 0; gy < 6; gy += 1) {
+      for (let gx = 0; gx < 6; gx += 1) {
+        const y0 = gy * 2;
+        const x0 = gx * 2;
+        const lVal = blockMean(y0, y0 + 2, x0 - 1, x0 + 1);
+        const rVal = blockMean(y0, y0 + 2, x0 + 1, x0 + 3);
+        const uVal = blockMean(y0 - 1, y0 + 1, x0, x0 + 2);
+        const dVal = blockMean(y0 + 1, y0 + 3, x0, x0 + 2);
+        gradRaw.push(rVal - lVal, dVal - uVal);
+      }
+    }
+    const gradVec = normalizeUnit(gradRaw);
+
+    const bands = new Array(9).fill(0);
+    const counts = [0, 0, 0];
+    for (let y = 0; y < 12; y += 1) {
+      const b = Math.min(2, Math.floor(y / 4));
+      for (let x = 0; x < 12; x += 1) {
+        const idx = (y * 12 + x) * 4;
+        bands[b * 3] += px[idx] / 255;
+        bands[b * 3 + 1] += px[idx + 1] / 255;
+        bands[b * 3 + 2] += px[idx + 2] / 255;
+        counts[b] += 1;
+      }
+    }
+    for (let b = 0; b < 3; b += 1) {
+      bands[b * 3] /= counts[b];
+      bands[b * 3 + 1] /= counts[b];
+      bands[b * 3 + 2] /= counts[b];
+    }
+
+    let earToEyeRatio = null;
+    if (isValidKp(m.left_ear, 0.25) && isValidKp(m.right_ear, 0.25)) {
+      earToEyeRatio = dist(m.left_ear, m.right_ear) / eyeDist;
+    }
+
+    const scale96 = scale12 * 8;
+    sampleCanvas.width = 96;
+    sampleCanvas.height = 96;
+    sampleCtx.save();
+    sampleCtx.fillStyle = '#0b0f17';
+    sampleCtx.fillRect(0, 0, 96, 96);
+    sampleCtx.translate(48.0, 36.8);
+    sampleCtx.scale(scale96, scale96);
+    sampleCtx.rotate(-roll);
+    sampleCtx.translate(-midEyeX, -midEyeY);
+    sampleCtx.drawImage(videoEl, 0, 0, videoEl.videoWidth, videoEl.videoHeight);
+    sampleCtx.restore();
+    const thumb = sampleCanvas.toDataURL('image/jpeg', 0.68);
+
+    return {
+      ok: true,
+      sample: { lumaVec, gradVec, bands, noseDropRatio, earToEyeRatio, signedYaw, thumb }
+    };
+  }
+
   function compareFaceToProfile(sample, savedFace) {
     if (!sample || !savedFace) return { total: 0, lumaSim: 0 };
     const lumaCorr = dotProduct(sample.lumaVec, savedFace.lumaVec);
-    const lumaSim = Math.max(0, Math.min(1, (lumaCorr + 0.05) / 0.92));
+    const lumaSim = Math.max(0, Math.min(1, (lumaCorr + 0.05) / 0.90));
 
     const gradCorr = dotProduct(sample.gradVec, savedFace.gradVec);
-    const gradSim = Math.max(0, Math.min(1, (gradCorr + 0.05) / 0.90));
+    const gradSim = Math.max(0, Math.min(1, (gradCorr + 0.05) / 0.88));
 
     const dropDiff = Math.abs(sample.noseDropRatio - savedFace.noseDropRatio);
-    let geomSim = Math.max(0, 1 - dropDiff / 0.55);
+    let geomSim = Math.max(0, 1 - dropDiff / 0.60);
     if (sample.earToEyeRatio !== null && savedFace.earToEyeRatio !== null) {
       const earDiff = Math.abs(sample.earToEyeRatio - savedFace.earToEyeRatio);
-      const earSim = Math.max(0, 1 - earDiff / 0.95);
+      const earSim = Math.max(0, 1 - earDiff / 1.15);
       geomSim = geomSim * 0.55 + earSim * 0.45;
     }
 
@@ -1006,7 +1257,11 @@
       const d = sample.bands[i] - savedFace.bands[i];
       sq += d * d;
     }
-    const colorSim = Math.max(0, 1 - Math.sqrt(sq / 9) / 0.42);
+    const colorSim = Math.max(0, 1 - Math.sqrt(sq / 9) / 0.45);
+
+    const total = lumaSim * 0.48 + gradSim * 0.24 + geomSim * 0.18 + colorSim * 0.10;
+    return { total, lumaSim };
+  }
 
     // Stronger emphasis on structure & edge gradients rather than shirt/skin color alone
     const total = lumaSim * 0.48 + gradSim * 0.24 + geomSim * 0.18 + colorSim * 0.10;
