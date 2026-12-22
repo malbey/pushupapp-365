@@ -234,6 +234,12 @@
   let aiDisabled = false;
   let lastKeypoints = [];
 
+  // PushupAgent (trained model counter)
+  let pushupAgent = null;
+  let pushupAgentPromise = null;
+  let pushupAgentReady = false;
+  let agentBaseReps = 0;
+
   // Main Camera, Countdown & Verification
   let stream = null;
   let isRunning = false;
@@ -943,6 +949,8 @@
           el.countdownNumber.classList.remove('pop', 'go');
 
           resetRepAnchor(false);
+          agentBaseReps = liveSetReps;
+          if (pushupAgent) pushupAgent.reset();
           phase = 'up';
           el.livePhase.textContent = 'UP';
           updateFullscreenHud();
@@ -1884,7 +1892,7 @@
     setPostureBanner(reason, '');
   }
 
-  function processMainFrame(keypoints, sessionToken) {
+  function processMainFrame(keypoints, sessionToken, rawKeypoints = null) {
     if (goalStopTriggered || !isRunning || sessionToken !== cameraSessionId) return;
 
     // Phase A: Smooth Forgiving Multi-Template Face Verification
@@ -1983,6 +1991,48 @@
       if (!sessionTorsoHist) sessionTorsoHist = extractTorsoHistogram(el.video, keypoints);
     }
     if (bodyMismatchActive) return;
+
+    if (pushupAgentReady && pushupAgent) {
+      postureGraceCount = 0;
+      currentPostureMode = posture.mode;
+
+      const sourceKps = rawKeypoints && rawKeypoints.length > 0 ? rawKeypoints : keypoints;
+      const res = pushupAgent.update(normalizeKeypoints(sourceKps, el.video), performance.now() / 1000);
+
+      const agentState = res && res.state === 'down' ? 'down' : 'up';
+      const agentPct = res && typeof res.phase === 'number' ? Math.round(res.phase * 100) : null;
+      phase = agentState;
+      el.livePhase.textContent = agentState === 'down' ? 'DOWN' : 'UP';
+      setPostureBanner(
+        `${posture.mode === 'front' ? 'Front' : 'Side'} · AI Agent${agentPct !== null ? ` (${agentPct}%)` : ''}`,
+        'ok'
+      );
+
+      const nextReps = agentBaseReps + (Number(res && res.count) || 0);
+      if (nextReps > liveSetReps) {
+        const goal = getActiveGoalState();
+        const prevTotal = goal.done + liveSetReps;
+        liveSetReps = nextReps;
+        const newTotal = goal.done + liveSetReps;
+        const crossedGoal = prevTotal < goal.target && newTotal >= goal.target;
+
+        lastRepTime = performance.now();
+        lastRepFlashUntil = lastRepTime + 450;
+        el.liveSetReps.textContent = String(liveSetReps);
+        updateLiveLeftReadout();
+        updateFullscreenHud();
+
+        triggerBigRepFlash(liveSetReps);
+        playRepSound(crossedGoal);
+
+        if (crossedGoal) {
+          triggerGoalAutoStop(sessionToken);
+        }
+      } else {
+        updateFullscreenHud();
+      }
+      return;
+    }
 
     const best = pickBestArm(keypoints);
     if (!best) {
@@ -2403,6 +2453,41 @@
     }
   }
 
+  async function ensurePushupAgent() {
+    if (pushupAgentReady && pushupAgent) return pushupAgent;
+    if (pushupAgentPromise) return pushupAgentPromise;
+    pushupAgentPromise = (async () => {
+      try {
+        const { PushupAgent } = await import('./pushup-agent.js');
+        const agent = new PushupAgent('./models/pushup_agent.json');
+        await agent.load();
+        agentBaseReps = liveSetReps;
+        agent.reset();
+        pushupAgent = agent;
+        pushupAgentReady = true;
+        return pushupAgent;
+      } catch (err) {
+        pushupAgentReady = false;
+        console.warn('PushupAgent unavailable, using built-in angle counter:', err);
+        return null;
+      } finally {
+        pushupAgentPromise = null;
+      }
+    })();
+    return pushupAgentPromise;
+  }
+
+  function normalizeKeypoints(keypoints, videoEl) {
+    const w = Math.max(1, videoEl.videoWidth || el.canvas.width || 640);
+    const h = Math.max(1, videoEl.videoHeight || el.canvas.height || 480);
+    return keypoints.map((kp) => ({
+      name: kp.name,
+      x: kp.x / w,
+      y: kp.y / h,
+      score: kp.score || 0
+    }));
+  }
+
   // ---- Main Camera Lifecycle ----
   async function startCamera(keepVerified = false) {
     if (isStartingCamera || isRunning || !profile) return;
@@ -2438,6 +2523,9 @@
     countdownDone = false;
     postureGraceCount = 0;
     resetRepAnchor(false);
+    agentBaseReps = liveSetReps;
+    if (pushupAgent) pushupAgent.reset();
+    ensurePushupAgent();
 
     isStartingCamera = true;
     const sessionToken = ++cameraSessionId;
@@ -2549,7 +2637,7 @@
       aiErrorCount = 0;
       if (rawKps.length > 0) {
         lastKeypoints = mainSmoother.update(rawKps, el.video.videoWidth, el.video.videoHeight);
-        processMainFrame(lastKeypoints, sessionToken);
+        processMainFrame(lastKeypoints, sessionToken, rawKps);
       } else {
         lastKeypoints = [];
         if (!sessionVerified) {
@@ -3296,6 +3384,8 @@
   function resetCounterState() {
     clearGoalStopTimer();
     liveSetReps = 0;
+    agentBaseReps = 0;
+    if (pushupAgent) pushupAgent.reset();
     phase = 'up';
     smoothedAngle = 180;
     candidateFrames = 0;
@@ -4188,6 +4278,7 @@
   // ---- Init ----
   renderStats();
   updateHistoryBadge();
+  ensurePushupAgent();
   if (!profile) {
     showOnboarding();
   } else {
