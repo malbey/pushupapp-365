@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pushup365-v5';
+const CACHE_NAME = 'pushup365-v6';
 const APP_SHELL = [
   './',
   './index.html',

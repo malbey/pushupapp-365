@@ -20,7 +20,7 @@
   <script src="./app.js" defer></script>
 </head>
 <body>
-  <!-- First-use Onboarding Overlay -->
+  <!-- First-use / Upgraded Profile Onboarding Overlay -->
   <div id="onboardingScreen" class="onboarding-overlay hidden">
     <div class="onboarding-card">
       <div class="onboarding-steps">
@@ -33,7 +33,7 @@
       <div id="obStep1" class="ob-step">
         <h1>Welcome to Pushup 365</h1>
         <p class="muted">
-          Before starting, we'll save your name plus a local face, body, and pose scan on this device so only you can count your pushups.
+          Set up your name plus a higher-detail local face (with quick head-turn check) and body scan so only you can count your pushups.
         </p>
         <label class="label ob-label" for="obNameInput">YOUR NAME</label>
         <input id="obNameInput" class="text-input" type="text" maxlength="24" placeholder="Enter your name" autocomplete="off" />
@@ -41,10 +41,12 @@
         <button id="obNextToFaceBtn" class="btn btn-primary full-width" type="button">Continue to Face Scan</button>
       </div>
 
-      <!-- Step 2: Face Scan -->
+      <!-- Step 2: Face Scan (Straight + Head Turn Liveness) -->
       <div id="obStep2" class="ob-step hidden">
         <h2>Step 2: Face Scan</h2>
-        <p class="muted">Center your face inside the oval in good light and look straight at the camera.</p>
+        <p id="obFaceInstructions" class="muted">
+          Center your face inside the oval in good lighting and look straight ahead. Next, you'll turn slightly left or right.
+        </p>
         <div class="scan-stage">
           <video id="obFaceVideo" playsinline muted autoplay class="scan-video mirrored"></video>
           <canvas id="obFaceCanvas" class="scan-canvas"></canvas>
@@ -61,7 +63,7 @@
       <!-- Step 3: Body & Pose Scan -->
       <div id="obStep3" class="ob-step hidden">
         <h2>Step 3: Body &amp; Pose Scan</h2>
-        <p class="muted">Step back so your shoulders, hips, and knees fit clearly in the frame (ankles optional).</p>
+        <p class="muted">Step back so your shoulders, hips, and knees fit clearly in the frame and stay still until the scan finishes.</p>
         <div class="scan-stage">
           <video id="obBodyVideo" playsinline muted autoplay class="scan-video mirrored"></video>
           <canvas id="obBodyCanvas" class="scan-canvas"></canvas>
@@ -71,7 +73,7 @@
           <button id="obBackToFaceBtn" class="btn btn-secondary" type="button">Back</button>
           <button id="obStartBodyScanBtn" class="btn btn-primary" type="button">Start Body Scan</button>
         </div>
-        <p id="obBodyHint" class="hint center-text">Hold still for a second once your skeleton turns green.</p>
+        <p id="obBodyHint" class="hint center-text">Hold still once your skeleton turns green.</p>
       </div>
     </div>
   </div>
@@ -174,17 +176,58 @@
         </div>
       </section>
 
-      <!-- Camera Counter Section (Auto-Records Once Verified) -->
+      <!-- Camera Counter Section (Expands Fullscreen on Start) -->
       <section class="card camera-card">
-        <div class="stage">
-          <video id="video" playsinline muted autoplay class="hidden-video"></video>
+        <div id="cameraStage" class="stage">
+          <video id="video" playsinline webkit-playsinline muted autoplay class="hidden-video"></video>
           <canvas id="canvas"></canvas>
+
           <div id="cameraOverlayHint" class="camera-hint">
-            Tap <strong>Start Camera</strong> to run a quick face check, then move into pushup position (full body in view).<br />
-            Video proof records automatically and saves to <strong>History</strong>.
+            Tap <strong>Start Camera</strong> for full-screen mode, quick face check, and a <strong>3-2-1</strong> countdown.<br />
+            Works from the front (no knees needed) or side view. Video saves automatically to <strong>History</strong>.
           </div>
-          <div id="statusText" class="status-pill">Idle</div>
+
+          <!-- Translucent Top Counter HUD (Shown in Fullscreen) -->
+          <div id="fsTopHud" class="fs-top-hud hidden">
+            <div class="fs-hud-glass">
+              <div class="fs-hud-left">
+                <span id="fsHudLabel" class="fs-hud-label">TODAY</span>
+                <div class="fs-hud-main">
+                  <span id="fsHudSetReps" class="fs-set-big">0</span>
+                  <span class="fs-hud-sep">·</span>
+                  <span id="fsHudTotal" class="fs-hud-total">0 / 1</span>
+                </div>
+              </div>
+              <div class="fs-hud-right">
+                <span id="fsHudPhase" class="fs-phase-chip">UP</span>
+                <span id="statusText" class="status-pill inline-pill">Idle</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Normal-mode status pill when not fullscreen -->
+          <div id="idleStatusPill" class="status-pill">Idle</div>
+
+          <!-- Big Centered 3-2-1 Countdown Overlay -->
+          <div id="countdownOverlay" class="countdown-overlay hidden">
+            <span id="countdownNumber" class="countdown-number">3</span>
+          </div>
+
+          <!-- Big Translucent Blue Rep Number Fade Overlay -->
+          <div id="repFlashWrap" class="rep-flash-wrap" aria-hidden="true">
+            <span id="repFlashNumber" class="rep-flash-number">1</span>
+          </div>
+
+          <!-- Live Posture / Verification Guidance Banner -->
           <div id="postureBanner" class="posture-banner hidden"></div>
+
+          <!-- Fullscreen Bottom Translucent Controls -->
+          <div id="fsControls" class="fs-controls hidden">
+            <button id="fsFlipBtn" class="fs-btn" type="button">Flip</button>
+            <button id="fsSaveBtn" class="fs-btn fs-btn-success" type="button">Save Set</button>
+            <button id="fsResetBtn" class="fs-btn" type="button">Reset</button>
+            <button id="fsStopBtn" class="fs-btn fs-btn-danger" type="button">Stop</button>
+          </div>
         </div>
 
         <div class="live-readouts">
@@ -237,7 +280,7 @@
           Test Mode (Custom Goal)
         </button>
         <p id="testModeDesc" class="hint">
-          Set your own rep count to verify pushup posture detection, face verification, auto-recording, and camera stop without changing your 2027 stats.
+          Set your own rep count to verify front-view counting, countdown, translucent blue rep fade, auto-recording, and camera stop without changing your 2027 stats.
         </p>
 
         <div id="testModeControls" class="test-controls hidden">
@@ -357,7 +400,7 @@
         <div class="setting-row">
           <div>
             <strong>Sound Effects</strong>
-            <p class="muted small-text">Play rep chime, verification tone, and goal-complete sound.</p>
+            <p class="muted small-text">Play verification tone, countdown ticks, rep chime, and goal-complete sound.</p>
           </div>
           <button id="soundToggleBtn" class="btn btn-secondary small" type="button">Sound: ON</button>
         </div>

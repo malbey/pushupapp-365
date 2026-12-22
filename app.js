@@ -1,32 +1,44 @@
 (() => {
   'use strict';
 
-  // Optional: paste your free Firebase Realtime Database URL here once so every phone
-  // syncs automatically without typing it in Settings (example: "https://my-app-default-rtdb.firebaseio.com")
-  const DEFAULT_SERVER_DB_URL = 'https://pushupapp-cc926-default-rtdb.europe-west1.firebasedatabase.app/';
+  // If you already added your Firebase Realtime Database URL, paste it back inside the quotes below:
+  const DEFAULT_SERVER_DB_URL = '';
 
   // ---- Config & Constants ----
   const CHALLENGE_YEAR = 2027;
   const STORAGE_KEY = 'pushup365_v1';
-  const PROFILE_KEY = 'pushup365_profile_v1';
+  const OLD_PROFILE_KEY = 'pushup365_profile_v1';
+  const PROFILE_KEY = 'pushup365_profile_v2';
   const SETTINGS_KEY = 'pushup365_settings_v3';
   const DEVICE_ID_KEY = 'pushup365_device_id_v1';
   const PRE_SEASON_TARGET = 10;
 
-  // Pushup angle & strict anti-false-positive posture thresholds
-  const DOWN_THRESHOLD = 100;
-  const UP_THRESHOLD = 152;
-  const MIN_CONF = 0.35;
+  // Rep & Posture Thresholds (Front-view knees-free + Side-view)
+  const SIDE_DOWN_ANGLE = 105;
+  const SIDE_UP_ANGLE = 148;
+  const FRONT_DOWN_ANGLE = 114;
+  const FRONT_UP_ANGLE = 136;
+  const MIN_CONF = 0.30;
   const HOLD_FRAMES = 2;
   const ARM_SWITCH_MARGIN = 0.15;
-  const MIN_REP_INTERVAL_MS = 500;
-  const AUTO_STOP_DELAY_MS = 850;
-  const MAX_SIDE_TORSO_ANGLE_DEG = 46;
-  const MIN_SIDE_HIP_ANGLE_DEG = 125;
-  const MAX_FRONT_TORSO_RATIO = 1.05;
-  const MIN_SHOULDER_DROP_FACTOR = 0.15;
-  const FACE_MATCH_THRESHOLD = 0.68;
-  const FACE_MATCH_FRAMES_REQUIRED = 3;
+  const MIN_REP_INTERVAL_MS = 450;
+  const AUTO_STOP_DELAY_MS = 1200;
+  const POSTURE_GRACE_FRAMES = 8;
+  const MAX_SIDE_TORSO_ANGLE_DEG = 52;
+  const MIN_SIDE_HIP_ANGLE_DEG = 115;
+  const MAX_FRONT_STANDING_RATIO = 1.48; // hipBelowShoulder / shoulderWidth (> ~1.5 is upright standing)
+  const FRONT_SHOULDER_DROP_FACTOR = 0.14;
+  const SIDE_SHOULDER_DROP_FACTOR = 0.12;
+  const COUNTDOWN_SECONDS = 3;
+
+  // Upgraded Face Security Thresholds
+  const FACE_ENROLL_STRAIGHT_FRAMES = 6;
+  const FACE_ENROLL_TURN_FRAMES = 2;
+  const BODY_ENROLL_FRAMES = 6;
+  const FACE_MATCH_THRESHOLD = 0.70;
+  const FACE_LUMA_MIN_SIM = 0.48;
+  const FACE_MATCH_FRAMES_REQUIRED = 4;
+
   const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
   const SERVER_CODE_RE = /^[A-Z0-9]{6}$/;
 
@@ -71,7 +83,7 @@
   let aiDisabled = false;
   let lastKeypoints = [];
 
-  // Main Camera & Verification
+  // Main Camera, Countdown & Verification
   let stream = null;
   let isRunning = false;
   let isStartingCamera = false;
@@ -84,11 +96,14 @@
 
   let sessionVerified = false;
   let verifyMatchFrames = 0;
+  let countdownActive = false;
+  let countdownDone = false;
+  let countdownTimer = null;
   let sessionTorsoHist = null;
   let bodyMismatchFrames = 0;
   let bodyMismatchActive = false;
 
-  // Rep Counter & Posture Anchor
+  // Rep Counter & Anchor
   let liveSetReps = 0;
   let phase = 'up';
   let smoothedAngle = 180;
@@ -96,10 +111,15 @@
   let lastRepTime = -MIN_REP_INTERVAL_MS;
   let activeArmSide = null;
   let lastRepFlashUntil = 0;
+  let postureGraceCount = 0;
+
   let upShoulderY = null;
   let upWristY = null;
+  let upGap = null;
   let maxShoulderDropInRep = 0;
   let maxWristDriftInRep = 0;
+  let minGapInRep = null;
+  let currentPostureMode = 'front';
 
   // Auto-stop & Auto-recording
   let goalStopTriggered = false;
@@ -121,6 +141,9 @@
   let obStream = null;
   let obRafId = null;
   let obScanMode = null; // 'face' | 'body'
+  let obFaceSubPhase = 'straight'; // 'straight' | 'turn'
+  let obFaceBaseYaw = 0;
+  let obTurnFrames = 0;
   let obSamples = [];
   let obSessionId = 0;
   let obDetecting = false;
@@ -144,6 +167,7 @@
     obFaceVideo: document.getElementById('obFaceVideo'),
     obFaceCanvas: document.getElementById('obFaceCanvas'),
     obFacePill: document.getElementById('obFacePill'),
+    obFaceInstructions: document.getElementById('obFaceInstructions'),
     obBackToNameBtn: document.getElementById('obBackToNameBtn'),
     obStartFaceScanBtn: document.getElementById('obStartFaceScanBtn'),
     obFaceHint: document.getElementById('obFaceHint'),
@@ -164,7 +188,6 @@
     menuToggleBtn: document.getElementById('menuToggleBtn'),
     dropdownMenu: document.getElementById('dropdownMenu'),
     menuHistoryBadge: document.getElementById('menuHistoryBadge'),
-    menuFriendsBtn: document.getElementById('menuFriendsBtn'),
     menuFriendsBadge: document.getElementById('menuFriendsBadge'),
     userChipName: document.getElementById('userChipName'),
 
@@ -190,11 +213,27 @@
     yearProgressTrack: document.getElementById('yearProgressTrack'),
     yearProgressFill: document.getElementById('yearProgressFill'),
 
+    cameraStage: document.getElementById('cameraStage'),
     video: document.getElementById('video'),
     canvas: document.getElementById('canvas'),
     cameraOverlayHint: document.getElementById('cameraOverlayHint'),
+    idleStatusPill: document.getElementById('idleStatusPill'),
+    fsTopHud: document.getElementById('fsTopHud'),
+    fsHudLabel: document.getElementById('fsHudLabel'),
+    fsHudSetReps: document.getElementById('fsHudSetReps'),
+    fsHudTotal: document.getElementById('fsHudTotal'),
+    fsHudPhase: document.getElementById('fsHudPhase'),
     statusText: document.getElementById('statusText'),
+    countdownOverlay: document.getElementById('countdownOverlay'),
+    countdownNumber: document.getElementById('countdownNumber'),
+    repFlashNumber: document.getElementById('repFlashNumber'),
     postureBanner: document.getElementById('postureBanner'),
+    fsControls: document.getElementById('fsControls'),
+    fsFlipBtn: document.getElementById('fsFlipBtn'),
+    fsSaveBtn: document.getElementById('fsSaveBtn'),
+    fsResetBtn: document.getElementById('fsResetBtn'),
+    fsStopBtn: document.getElementById('fsStopBtn'),
+
     liveSetReps: document.getElementById('liveSetReps'),
     liveLeft: document.getElementById('liveLeft'),
     livePhase: document.getElementById('livePhase'),
@@ -341,12 +380,33 @@
       const raw = localStorage.getItem(PROFILE_KEY);
       if (raw) {
         const p = JSON.parse(raw);
-        if (p && typeof p.name === 'string' && p.name.trim() && p.face && p.body) {
+        if (
+          p &&
+          p.version === 2 &&
+          typeof p.name === 'string' &&
+          p.name.trim() &&
+          p.face &&
+          Array.isArray(p.face.lumaVec) &&
+          p.face.lumaVec.length === 144 &&
+          Array.isArray(p.face.gradVec) &&
+          p.body
+        ) {
           return p;
         }
       }
     } catch (_) {}
     return null;
+  }
+
+  function getOldProfileName() {
+    try {
+      const raw = localStorage.getItem(OLD_PROFILE_KEY);
+      if (raw) {
+        const p = JSON.parse(raw);
+        if (p && typeof p.name === 'string') return p.name.trim();
+      }
+    } catch (_) {}
+    return '';
   }
 
   function saveProfile(p) {
@@ -503,9 +563,7 @@
     if (isPreSeason(today)) return 0;
     const startOfYear = new Date(CHALLENGE_YEAR, 0, 1);
     const cursor = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-    if (cursor.getFullYear() > CHALLENGE_YEAR) {
-      cursor.setFullYear(CHALLENGE_YEAR, 11, 31);
-    }
+    if (cursor.getFullYear() > CHALLENGE_YEAR) cursor.setFullYear(CHALLENGE_YEAR, 11, 31);
     if (getTotalForKey(toDateKey(cursor)) < getDailyTargetForDate(cursor)) {
       cursor.setDate(cursor.getDate() - 1);
     }
@@ -554,6 +612,14 @@
     playTone(880, 140, 85, 'sine', 0.14);
   }
 
+  function playTickSound(isGo = false) {
+    if (isGo) {
+      playTone(880, 220, 0, 'triangle', 0.18);
+    } else {
+      playTone(520, 95, 0, 'sine', 0.13);
+    }
+  }
+
   function playRepSound(isTargetReached) {
     if (isTargetReached) {
       playTone(523.25, 130, 0, 'triangle', 0.18);
@@ -586,7 +652,108 @@
     }
   });
 
-  // ---- UI Notice & Posture Helpers ----
+  // ---- UI Fullscreen / HUD / Flash Helpers ----
+  function enterFullscreenCamera() {
+    document.body.classList.add('no-scroll');
+    el.cameraStage.classList.add('fullscreen-active');
+    el.cameraOverlayHint.classList.add('hidden');
+    el.idleStatusPill.classList.add('hidden');
+    el.fsTopHud.classList.remove('hidden');
+    el.fsControls.classList.remove('hidden');
+    updateFullscreenHud();
+  }
+
+  function exitFullscreenCamera() {
+    document.body.classList.remove('no-scroll');
+    el.cameraStage.classList.remove('fullscreen-active');
+    el.cameraOverlayHint.classList.remove('hidden');
+    el.idleStatusPill.classList.remove('hidden');
+    el.fsTopHud.classList.add('hidden');
+    el.fsControls.classList.add('hidden');
+    el.countdownOverlay.classList.add('hidden');
+    el.countdownNumber.classList.remove('pop', 'go');
+    el.repFlashNumber.classList.remove('animate');
+  }
+
+  function updateFullscreenHud() {
+    const goal = getActiveGoalState();
+    const doneWithLive = goal.done + liveSetReps;
+    el.fsHudLabel.textContent = goal.isTest ? 'TEST MODE' : isPreSeason(goal.today) ? 'WARM-UP' : `DAY ${getDayOfYear(goal.today)}`;
+    el.fsHudSetReps.textContent = String(liveSetReps);
+    el.fsHudTotal.textContent = `${doneWithLive} / ${goal.target}`;
+    el.fsHudPhase.textContent = el.livePhase.textContent;
+  }
+
+  function triggerBigRepFlash(repNum) {
+    el.repFlashNumber.textContent = String(repNum);
+    el.repFlashNumber.classList.remove('animate');
+    void el.repFlashNumber.offsetWidth; // Force reflow so smooth fade restarts cleanly
+    el.repFlashNumber.classList.add('animate');
+  }
+
+  function clearCountdown() {
+    if (countdownTimer) {
+      clearTimeout(countdownTimer);
+      countdownTimer = null;
+    }
+    countdownActive = false;
+    el.countdownOverlay.classList.add('hidden');
+    el.countdownNumber.classList.remove('pop', 'go');
+  }
+
+  function startCountdownAndUnlock(sessionToken) {
+    clearCountdown();
+    countdownActive = true;
+    countdownDone = false;
+    el.countdownOverlay.classList.remove('hidden');
+    setStatus('Get ready', 'warning');
+    setPostureBanner('Get into pushup position!', 'ok');
+
+    let remaining = COUNTDOWN_SECONDS;
+    const step = () => {
+      if (!isRunning || sessionToken !== cameraSessionId) {
+        clearCountdown();
+        return;
+      }
+
+      if (remaining > 0) {
+        el.countdownNumber.textContent = String(remaining);
+        el.countdownNumber.classList.remove('pop', 'go');
+        void el.countdownNumber.offsetWidth;
+        el.countdownNumber.classList.add('pop');
+        playTickSound(false);
+        remaining -= 1;
+        countdownTimer = setTimeout(step, 950);
+      } else {
+        el.countdownNumber.textContent = 'GO!';
+        el.countdownNumber.classList.remove('pop');
+        void el.countdownNumber.offsetWidth;
+        el.countdownNumber.classList.add('go', 'pop');
+        playTickSound(true);
+
+        countdownTimer = setTimeout(() => {
+          countdownTimer = null;
+          if (!isRunning || sessionToken !== cameraSessionId) return;
+          countdownActive = false;
+          countdownDone = true;
+          el.countdownOverlay.classList.add('hidden');
+          el.countdownNumber.classList.remove('pop', 'go');
+
+          resetRepAnchor();
+          phase = 'up';
+          el.livePhase.textContent = 'UP';
+          updateFullscreenHud();
+          if (typeof MediaRecorder !== 'undefined' && !isRecording) {
+            startAutoRecording();
+          }
+          setStatus(isRecording ? 'REC' : 'Live', isRecording ? 'recording' : 'complete');
+          setPostureBanner('Go! Front or side pushups ready', 'ok');
+        }, 550);
+      }
+    };
+    step();
+  }
+
   function showNotice(message, isError = false) {
     el.noticeBanner.textContent = message;
     el.noticeBanner.classList.toggle('error', isError);
@@ -600,9 +767,11 @@
   }
 
   function setStatus(text, style = '') {
-    el.statusText.textContent = text;
-    el.statusText.classList.remove('recording', 'complete', 'warning');
-    if (style) el.statusText.classList.add(style);
+    [el.statusText, el.idleStatusPill].forEach((node) => {
+      node.textContent = text;
+      node.classList.remove('recording', 'complete', 'warning');
+      if (style) node.classList.add(style);
+    });
   }
 
   function setPostureBanner(text, mode = '') {
@@ -623,9 +792,7 @@
 
   function switchView(viewName) {
     closeMenu();
-    if (viewName !== 'counter' && isRunning) {
-      stopCamera(false);
-    }
+    if (viewName !== 'counter' && isRunning) stopCamera(false);
     currentView = viewName;
 
     el.viewCounter.classList.toggle('hidden', viewName !== 'counter');
@@ -645,7 +812,7 @@
     if (viewName === 'counter') renderStats();
   }
 
-  // ---- Biometric Helpers (Face + Body + Pose) ----
+  // ---- Stronger Biometric Helpers (12x12 Face Luma + Edge Gradients + Liveness) ----
   function dist(a, b) {
     return Math.hypot(a.x - b.x, a.y - b.y);
   }
@@ -687,6 +854,14 @@
     return centered.map((v) => v / norm);
   }
 
+  function normalizeUnit(vec) {
+    let normSq = 0;
+    for (let i = 0; i < vec.length; i += 1) normSq += vec[i] * vec[i];
+    const norm = Math.sqrt(normSq);
+    if (norm < 1e-5) return vec.map(() => 0);
+    return vec.map((v) => v / norm);
+  }
+
   function dotProduct(a, b) {
     let s = 0;
     const n = Math.min(a.length, b.length);
@@ -704,7 +879,7 @@
     return Boolean(kp && (kp.score || 0) >= conf);
   }
 
-  function extractFaceSample(videoEl, keypoints) {
+  function extractFaceSample(videoEl, keypoints, allowTurnedYaw = false) {
     if (!videoEl.videoWidth || !videoEl.videoHeight) return { ok: false, reason: 'Waiting for camera…' };
     const m = kpMap(keypoints);
     const nose = m.nose;
@@ -722,62 +897,83 @@
 
     const midEyeX = (le.x + re.x) / 2;
     const midEyeY = (le.y + re.y) / 2;
-    const boxSize = Math.round(eyeDist * 2.7);
+    const signedYaw = (nose.x - midEyeX) / eyeDist;
+    if (!allowTurnedYaw && Math.abs(signedYaw) > 0.36) {
+      return { ok: false, reason: 'Look straight at camera' };
+    }
+
+    const boxSize = Math.round(eyeDist * 2.65);
     const sx = Math.max(0, Math.round(midEyeX - boxSize / 2));
     const sy = Math.max(0, Math.round(midEyeY - boxSize * 0.38));
     const sw = Math.min(videoEl.videoWidth - sx, boxSize);
     const sh = Math.min(videoEl.videoHeight - sy, boxSize);
+    if (sw < 36 || sh < 36) return { ok: false, reason: 'Center face inside oval' };
 
-    if (sw < 30 || sh < 30) {
-      return { ok: false, reason: 'Center face inside oval' };
-    }
-
-    // 8x8 grayscale normalized shading vector
-    sampleCanvas.width = 8;
-    sampleCanvas.height = 8;
-    sampleCtx.drawImage(videoEl, sx, sy, sw, sh, 0, 0, 8, 8);
-    const grayRaw = sampleCtx.getImageData(0, 0, 8, 8).data;
-    const luma = [];
-    for (let i = 0; i < grayRaw.length; i += 4) {
-      luma.push(0.299 * grayRaw[i] + 0.587 * grayRaw[i + 1] + 0.114 * grayRaw[i + 2]);
-    }
-    const lumaVec = normalizeZeroMean(luma);
-
-    // 3 horizontal RGB bands (hair/forehead, eyes/midface, mouth/chin)
-    const bands = new Array(9).fill(0);
-    const bandCounts = [0, 0, 0];
+    // 12x12 grayscale image for stronger identity signature + quality check
     sampleCanvas.width = 12;
     sampleCanvas.height = 12;
     sampleCtx.drawImage(videoEl, sx, sy, sw, sh, 0, 0, 12, 12);
-    const rgbRaw = sampleCtx.getImageData(0, 0, 12, 12).data;
+    const px = sampleCtx.getImageData(0, 0, 12, 12).data;
+    const gray = [];
+    let sum = 0;
+    for (let i = 0; i < px.length; i += 4) {
+      const g = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+      gray.push(g);
+      sum += g;
+    }
+    const mean = sum / gray.length;
+    if (mean < 28) return { ok: false, reason: 'Too dark — add light on your face' };
+    if (mean > 236) return { ok: false, reason: 'Too bright — reduce glare' };
+
+    let varSum = 0;
+    for (let i = 0; i < gray.length; i += 1) {
+      const d = gray[i] - mean;
+      varSum += d * d;
+    }
+    const std = Math.sqrt(varSum / gray.length);
+    if (std < 9) return { ok: false, reason: 'Low face contrast — adjust light' };
+
+    const lumaVec = normalizeZeroMean(gray);
+
+    // Compact horizontal + vertical edge-gradient descriptor (6x6 grid of dx, dy magnitudes = 72 dims)
+    const gradRaw = [];
+    for (let gy = 0; gy < 6; gy += 1) {
+      for (let gx = 0; gx < 6; gx += 1) {
+        const y0 = gy * 2;
+        const x0 = gx * 2;
+        const c = gray[y0 * 12 + x0];
+        const rx = gray[y0 * 12 + Math.min(11, x0 + 1)];
+        const dy = gray[Math.min(11, y0 + 1) * 12 + x0];
+        gradRaw.push(rx - c, dy - c);
+      }
+    }
+    const gradVec = normalizeUnit(gradRaw);
+
+    // Coarse 3-band RGB signature (lower weight than structure)
+    const bands = new Array(9).fill(0);
+    const counts = [0, 0, 0];
     for (let y = 0; y < 12; y += 1) {
       const b = Math.min(2, Math.floor(y / 4));
       for (let x = 0; x < 12; x += 1) {
         const idx = (y * 12 + x) * 4;
-        bands[b * 3] += rgbRaw[idx] / 255;
-        bands[b * 3 + 1] += rgbRaw[idx + 1] / 255;
-        bands[b * 3 + 2] += rgbRaw[idx + 2] / 255;
-        bandCounts[b] += 1;
+        bands[b * 3] += px[idx] / 255;
+        bands[b * 3 + 1] += px[idx + 1] / 255;
+        bands[b * 3 + 2] += px[idx + 2] / 255;
+        counts[b] += 1;
       }
     }
     for (let b = 0; b < 3; b += 1) {
-      bands[b * 3] /= bandCounts[b];
-      bands[b * 3 + 1] /= bandCounts[b];
-      bands[b * 3 + 2] /= bandCounts[b];
+      bands[b * 3] /= counts[b];
+      bands[b * 3 + 1] /= counts[b];
+      bands[b * 3 + 2] /= counts[b];
     }
 
     const noseDropRatio = (nose.y - midEyeY) / eyeDist;
-    const noseYawRatio = Math.abs(nose.x - midEyeX) / eyeDist;
-    if (noseYawRatio > 0.45) {
-      return { ok: false, reason: 'Look straight ahead' };
-    }
-
     let earToEyeRatio = null;
     if (isValidKp(m.left_ear, 0.35) && isValidKp(m.right_ear, 0.35)) {
       earToEyeRatio = dist(m.left_ear, m.right_ear) / eyeDist;
     }
 
-    // Small thumbnail for Settings display
     sampleCanvas.width = 96;
     sampleCanvas.height = 96;
     sampleCtx.drawImage(videoEl, sx, sy, sw, sh, 0, 0, 96, 96);
@@ -785,20 +981,23 @@
 
     return {
       ok: true,
-      sample: { lumaVec, bands, noseDropRatio, earToEyeRatio, thumb }
+      sample: { lumaVec, gradVec, bands, noseDropRatio, earToEyeRatio, signedYaw, thumb }
     };
   }
 
   function compareFaceToProfile(sample, savedFace) {
-    if (!sample || !savedFace) return 0;
-    const corr = dotProduct(sample.lumaVec, savedFace.lumaVec); // -1..1
-    const lumaSim = Math.max(0, Math.min(1, (corr + 0.1) / 0.95));
+    if (!sample || !savedFace) return { total: 0, lumaSim: 0 };
+    const lumaCorr = dotProduct(sample.lumaVec, savedFace.lumaVec);
+    const lumaSim = Math.max(0, Math.min(1, (lumaCorr + 0.05) / 0.92));
+
+    const gradCorr = dotProduct(sample.gradVec, savedFace.gradVec);
+    const gradSim = Math.max(0, Math.min(1, (gradCorr + 0.05) / 0.90));
 
     const dropDiff = Math.abs(sample.noseDropRatio - savedFace.noseDropRatio);
-    let geomSim = Math.max(0, 1 - dropDiff / 0.65);
+    let geomSim = Math.max(0, 1 - dropDiff / 0.55);
     if (sample.earToEyeRatio !== null && savedFace.earToEyeRatio !== null) {
       const earDiff = Math.abs(sample.earToEyeRatio - savedFace.earToEyeRatio);
-      const earSim = Math.max(0, 1 - earDiff / 1.1);
+      const earSim = Math.max(0, 1 - earDiff / 0.95);
       geomSim = geomSim * 0.55 + earSim * 0.45;
     }
 
@@ -807,25 +1006,23 @@
       const d = sample.bands[i] - savedFace.bands[i];
       sq += d * d;
     }
-    const colorDist = Math.sqrt(sq / 9);
-    const colorSim = Math.max(0, 1 - colorDist / 0.45);
+    const colorSim = Math.max(0, 1 - Math.sqrt(sq / 9) / 0.42);
 
-    return lumaSim * 0.48 + geomSim * 0.32 + colorSim * 0.2;
+    // Stronger emphasis on structure & edge gradients rather than shirt/skin color alone
+    const total = lumaSim * 0.48 + gradSim * 0.24 + geomSim * 0.18 + colorSim * 0.10;
+    return { total, lumaSim };
   }
 
   function extractTorsoHistogram(videoEl, keypoints) {
     if (!videoEl.videoWidth || !videoEl.videoHeight) return null;
     const m = kpMap(keypoints);
     const ls = m.left_shoulder, rs = m.right_shoulder, lh = m.left_hip, rh = m.right_hip;
-    if (!isValidKp(ls, 0.3) || !isValidKp(rs, 0.3) || !isValidKp(lh, 0.3) || !isValidKp(rh, 0.3)) {
-      return null;
-    }
+    if (!isValidKp(ls, 0.3) || !isValidKp(rs, 0.3) || !isValidKp(lh, 0.3) || !isValidKp(rh, 0.3)) return null;
     const minX = Math.min(ls.x, rs.x, lh.x, rh.x);
     const maxX = Math.max(ls.x, rs.x, lh.x, rh.x);
     const minY = Math.min(ls.y, rs.y, lh.y, rh.y);
     const maxY = Math.max(ls.y, rs.y, lh.y, rh.y);
-    const w = maxX - minX;
-    const h = maxY - minY;
+    const w = maxX - minX, h = maxY - minY;
     if (w < 16 || h < 16) return null;
 
     const sx = Math.max(0, Math.round(minX + w * 0.2));
@@ -837,7 +1034,7 @@
     sampleCanvas.height = 12;
     sampleCtx.drawImage(videoEl, sx, sy, sw, sh, 0, 0, 12, 12);
     const px = sampleCtx.getImageData(0, 0, 12, 12).data;
-    const bins = new Array(24).fill(0); // 8 R + 8 G + 8 B coarse histogram
+    const bins = new Array(24).fill(0);
     const total = px.length / 4;
     for (let i = 0; i < px.length; i += 4) {
       bins[Math.min(7, px[i] >> 5)] += 1;
@@ -850,10 +1047,8 @@
   function histogramSimilarity(h1, h2) {
     if (!h1 || !h2) return 1;
     let inter = 0;
-    for (let i = 0; i < h1.length; i += 1) {
-      inter += Math.min(h1[i], h2[i]);
-    }
-    return inter / 3; // 0..1 across R,G,B histograms
+    for (let i = 0; i < h1.length; i += 1) inter += Math.min(h1[i], h2[i]);
+    return inter / 3;
   }
 
   function extractBodySample(videoEl, keypoints) {
@@ -903,40 +1098,35 @@
   function checkLiveBodyConsistency(keypoints) {
     if (!profile || !profile.body) return true;
     const m = kpMap(keypoints);
-    let checks = 0;
-    let passed = 0;
+    let checks = 0, passed = 0;
 
-    // Check visible upper-to-forearm proportion
     const best = pickBestArm(keypoints);
     if (best && profile.body.upperToForearm) {
       const upper = dist(best.points[0], best.points[1]);
       const fore = dist(best.points[1], best.points[2]);
       if (fore > 12 && upper > 12) {
-        const liveRatio = upper / fore;
-        const err = Math.abs(liveRatio - profile.body.upperToForearm) / profile.body.upperToForearm;
+        const err = Math.abs((upper / fore) - profile.body.upperToForearm) / profile.body.upperToForearm;
         checks += 1;
-        if (err <= 0.48) passed += 1;
+        if (err <= 0.55) passed += 1;
       }
     }
 
-    // Check thigh-to-shin if side legs are visible
-    if (profile.body.thighToShin && isValidKp(m.left_hip, 0.35) && isValidKp(m.left_knee, 0.35) && isValidKp(m.left_ankle, 0.35)) {
+    // Only check thigh-to-shin if knees & ankles happen to be visible
+    if (profile.body.thighToShin && isValidKp(m.left_hip, 0.4) && isValidKp(m.left_knee, 0.4) && isValidKp(m.left_ankle, 0.4)) {
       const thigh = dist(m.left_hip, m.left_knee);
       const shin = dist(m.left_knee, m.left_ankle);
       if (shin > 12 && thigh > 12) {
         const err = Math.abs((thigh / shin) - profile.body.thighToShin) / profile.body.thighToShin;
         checks += 1;
-        if (err <= 0.45) passed += 1;
+        if (err <= 0.48) passed += 1;
       }
     }
 
-    // Check torso appearance stays consistent with the person who just passed Face Check
     if (sessionTorsoHist) {
       const liveHist = extractTorsoHistogram(el.video, keypoints);
       if (liveHist) {
         checks += 1;
-        const sim = histogramSimilarity(sessionTorsoHist, liveHist);
-        if (sim >= 0.42) passed += 1;
+        if (histogramSimilarity(sessionTorsoHist, liveHist) >= 0.42) passed += 1;
       }
     }
 
@@ -944,72 +1134,61 @@
     return passed >= Math.ceil(checks * 0.5);
   }
 
-  // ---- STRICT Anti-False-Positive Plank & Pushup Validator ----
+  // ---- Flexible Pushup Posture Validator (Front View w/o Knees + Side View) ----
   function checkPushupPosture(keypoints) {
     const m = kpMap(keypoints);
-    const hasLH = isValidKp(m.left_hip, 0.3);
-    const hasRH = isValidKp(m.right_hip, 0.3);
-    const hasLS = isValidKp(m.left_shoulder, 0.32);
-    const hasRS = isValidKp(m.right_shoulder, 0.32);
+    const hasLS = isValidKp(m.left_shoulder, 0.30);
+    const hasRS = isValidKp(m.right_shoulder, 0.30);
+    const hasLH = isValidKp(m.left_hip, 0.35);
+    const hasRH = isValidKp(m.right_hip, 0.35);
 
-    // 1. Must see at least one shoulder AND one hip (kills chest-up laptop sitting/standing)
-    if ((!hasLS && !hasRS) || (!hasLH && !hasRH)) {
-      return { ok: false, reason: 'Step back — full body & hips must be visible' };
+    if (!hasLS && !hasRS) {
+      return { ok: false, reason: 'Keep your shoulders in view' };
     }
 
     const midS = hasLS && hasRS
       ? { x: (m.left_shoulder.x + m.right_shoulder.x) / 2, y: (m.left_shoulder.y + m.right_shoulder.y) / 2 }
       : (hasLS ? m.left_shoulder : m.right_shoulder);
-    const midH = hasLH && hasRH
-      ? { x: (m.left_hip.x + m.right_hip.x) / 2, y: (m.left_hip.y + m.right_hip.y) / 2 }
-      : (hasLH ? m.left_hip : m.right_hip);
 
-    const torsoDX = Math.abs(midH.x - midS.x);
-    const torsoDY = Math.abs(midH.y - midS.y);
-    const torsoAngleFromHorizontal = (Math.atan2(torsoDY, torsoDX) * 180) / Math.PI;
-    const isSideHorizontal = torsoAngleFromHorizontal <= MAX_SIDE_TORSO_ANGLE_DEG;
-
-    let isFrontPlank = false;
-    let shoulderWidth = 0;
-    if (hasLS && hasRS) {
-      shoulderWidth = dist(m.left_shoulder, m.right_shoulder);
-      const hipBelowShoulderY = midH.y - midS.y;
-      // Front-facing plank foreshortens torso height significantly relative to shoulder width
-      // Standing upright has hipBelowShoulderY around 1.7–2.6 * shoulderWidth
-      const legsSpreadVertical = (() => {
-        const legPts = [m.left_knee, m.right_knee, m.left_ankle, m.right_ankle].filter((p) => isValidKp(p, 0.35));
-        if (legPts.length === 0) return false;
-        const maxLegY = Math.max(...legPts.map((p) => p.y));
-        return (maxLegY - midS.y) > shoulderWidth * 2.75;
-      })();
-
-      if (shoulderWidth > 18 && hipBelowShoulderY <= shoulderWidth * MAX_FRONT_TORSO_RATIO && hipBelowShoulderY >= -shoulderWidth * 0.4 && !legsSpreadVertical) {
-        isFrontPlank = true;
-      }
-    }
-
-    if (!isSideHorizontal && !isFrontPlank) {
-      return { ok: false, reason: 'Get in plank position (standing ignored)' };
-    }
-
-    // 2. Side-view straight-body check (rejects bending over / sitting at a desk)
-    if (isSideHorizontal) {
-      const kneePairs = [
-        [m.left_shoulder, m.left_hip, m.left_knee],
-        [m.right_shoulder, m.right_hip, m.right_knee]
-      ];
-      for (const [s, h, k] of kneePairs) {
-        if (isValidKp(s, 0.35) && isValidKp(h, 0.35) && isValidKp(k, 0.35)) {
-          const hipAngle = computeAngle(s, h, k);
-          if (hipAngle < MIN_SIDE_HIP_ANGLE_DEG) {
-            return { ok: false, reason: 'Keep body straight in plank' };
+    // Check side-view horizontal plank if at least one hip is visible
+    if (hasLH || hasRH) {
+      const midH = hasLH && hasRH
+        ? { x: (m.left_hip.x + m.right_hip.x) / 2, y: (m.left_hip.y + m.right_hip.y) / 2 }
+        : (hasLH ? m.left_hip : m.right_hip);
+      const torsoAngle = (Math.atan2(Math.abs(midH.y - midS.y), Math.abs(midH.x - midS.x)) * 180) / Math.PI;
+      if (torsoAngle <= MAX_SIDE_TORSO_ANGLE_DEG) {
+        // Knees optional: only check hip alignment if knees are clearly seen
+        const kneePairs = [
+          [m.left_shoulder, m.left_hip, m.left_knee],
+          [m.right_shoulder, m.right_hip, m.right_knee]
+        ];
+        for (const [s, h, k] of kneePairs) {
+          if (isValidKp(s, 0.4) && isValidKp(h, 0.4) && isValidKp(k, 0.45)) {
+            if (computeAngle(s, h, k) < MIN_SIDE_HIP_ANGLE_DEG) {
+              return { ok: false, reason: 'Keep your body straight' };
+            }
+            break;
           }
-          break;
+        }
+        return { ok: true, mode: 'side', midS };
+      }
+
+      // If BOTH shoulders & hips are clearly visible facing camera, block upright standing
+      if (hasLS && hasRS) {
+        const shoulderW = dist(m.left_shoulder, m.right_shoulder);
+        const hipBelowShoulderY = midH.y - midS.y;
+        if (shoulderW > 18 && hipBelowShoulderY > shoulderW * MAX_FRONT_STANDING_RATIO) {
+          return { ok: false, reason: 'Get in pushup position (standing ignored)' };
         }
       }
     }
 
-    return { ok: true, mode: isSideHorizontal ? 'side' : 'front' };
+    // Front view (works cleanly with NO knees and even occluded/cropped hips!)
+    if (hasLS && hasRS) {
+      return { ok: true, mode: 'front', midS, shoulderW: dist(m.left_shoulder, m.right_shoulder) };
+    }
+
+    return { ok: false, reason: 'Show both shoulders (front) or hips (side)' };
   }
 
   function pickBestArm(keypoints) {
@@ -1019,43 +1198,65 @@
 
     const leftValid = left.every((k) => isValidKp(k, MIN_CONF));
     const rightValid = right.every((k) => isValidKp(k, MIN_CONF));
-
     const leftScore = leftValid ? (left[0].score + left[1].score + left[2].score) / 3 : -1;
     const rightScore = rightValid ? (right[0].score + right[1].score + right[2].score) / 3 : -1;
 
     if (leftScore < 0 && rightScore < 0) return null;
-
     if (activeArmSide === 'L' && leftValid && (!rightValid || rightScore < leftScore + ARM_SWITCH_MARGIN)) {
       return { side: 'L', points: left };
     }
     if (activeArmSide === 'R' && rightValid && (!leftValid || leftScore < rightScore + ARM_SWITCH_MARGIN)) {
       return { side: 'R', points: right };
     }
-    return leftScore >= rightScore
-      ? { side: 'L', points: left }
-      : { side: 'R', points: right };
+    return leftScore >= rightScore ? { side: 'L', points: left } : { side: 'R', points: right };
+  }
+
+  function getStableWristY(keypoints, fallbackWrist) {
+    const m = kpMap(keypoints);
+    const lw = isValidKp(m.left_wrist, MIN_CONF) ? m.left_wrist.y : null;
+    const rw = isValidKp(m.right_wrist, MIN_CONF) ? m.right_wrist.y : null;
+    if (lw !== null && rw !== null) return (lw + rw) / 2;
+    if (lw !== null) return lw;
+    if (rw !== null) return rw;
+    return fallbackWrist ? fallbackWrist.y : null;
   }
 
   function resetRepAnchor() {
     upShoulderY = null;
     upWristY = null;
+    upGap = null;
     maxShoulderDropInRep = 0;
     maxWristDriftInRep = 0;
+    minGapInRep = null;
+  }
+
+  function handlePostureLost(reason) {
+    postureGraceCount += 1;
+    if (postureGraceCount >= POSTURE_GRACE_FRAMES) {
+      candidateFrames = 0;
+      if (phase === 'down') {
+        phase = 'up';
+        el.livePhase.textContent = 'UP';
+        updateFullscreenHud();
+        resetRepAnchor();
+      }
+    }
+    setPostureBanner(reason, '');
   }
 
   function processMainFrame(keypoints, sessionToken) {
     if (goalStopTriggered || !isRunning || sessionToken !== cameraSessionId) return;
 
-    // Phase A: Face Verification Gate before any rep counting or recording starts
+    // Phase A: Stronger Face Check before countdown starts
     if (!sessionVerified) {
-      const sampleRes = extractFaceSample(el.video, keypoints);
+      const sampleRes = extractFaceSample(el.video, keypoints, false);
       if (!sampleRes.ok) {
         verifyMatchFrames = 0;
         setPostureBanner(`Face Check: ${sampleRes.reason}`, '');
         return;
       }
-      const sim = compareFaceToProfile(sampleRes.sample, profile.face);
-      if (sim >= FACE_MATCH_THRESHOLD) {
+      const { total, lumaSim } = compareFaceToProfile(sampleRes.sample, profile.face);
+      if (total >= FACE_MATCH_THRESHOLD && lumaSim >= FACE_LUMA_MIN_SIM) {
         verifyMatchFrames += 1;
         setPostureBanner(`Verifying ${profile.name}… (${verifyMatchFrames}/${FACE_MATCH_FRAMES_REQUIRED})`, 'ok');
         if (verifyMatchFrames >= FACE_MATCH_FRAMES_REQUIRED) {
@@ -1064,12 +1265,7 @@
           bodyMismatchFrames = 0;
           bodyMismatchActive = false;
           playVerifiedSound();
-          setPostureBanner(`Verified ${profile.name} — get in plank!`, 'ok');
-          // Auto-start recording now that the right person is verified
-          if (typeof MediaRecorder !== 'undefined' && !isRecording) {
-            startAutoRecording();
-          }
-          setStatus(isRecording ? 'REC' : 'Verified', isRecording ? 'recording' : 'complete');
+          startCountdownAndUnlock(sessionToken);
         }
       } else {
         verifyMatchFrames = 0;
@@ -1079,59 +1275,56 @@
       return;
     }
 
-    // Phase B: Continuous identity sanity check while counting
+    // Phase B: Hold during the 3-2-1 countdown (counting unlocks only after!)
+    if (!countdownDone || countdownActive) {
+      return;
+    }
+
+    // Phase C: Continuous lightweight identity check
     if (!checkLiveBodyConsistency(keypoints)) {
       bodyMismatchFrames += 1;
-      if (bodyMismatchFrames >= 6) {
+      if (bodyMismatchFrames >= 7) {
         bodyMismatchActive = true;
         candidateFrames = 0;
-        setPostureBanner(`Different person detected — counting paused`, 'danger');
+        setPostureBanner('Different person detected — counting paused', 'danger');
         return;
       }
     } else {
       bodyMismatchFrames = Math.max(0, bodyMismatchFrames - 1);
-      if (bodyMismatchActive && bodyMismatchFrames === 0) {
-        bodyMismatchActive = false;
-      }
-      // Lock torso appearance baseline on first valid plank frames if missed during close-up face check
-      if (!sessionTorsoHist) {
-        sessionTorsoHist = extractTorsoHistogram(el.video, keypoints);
-      }
+      if (bodyMismatchActive && bodyMismatchFrames === 0) bodyMismatchActive = false;
+      if (!sessionTorsoHist) sessionTorsoHist = extractTorsoHistogram(el.video, keypoints);
     }
     if (bodyMismatchActive) return;
 
-    // Phase C: Strict Plank Posture Gate (stops standing / air waving completely)
+    // Phase D: Front (knees-free) & Side Posture Gate
     const posture = checkPushupPosture(keypoints);
     if (!posture.ok) {
-      candidateFrames = 0;
-      if (phase === 'down') {
-        phase = 'up';
-        el.livePhase.textContent = 'UP';
-        resetRepAnchor();
-      }
-      setPostureBanner(posture.reason, '');
+      handlePostureLost(posture.reason);
       return;
     }
 
     const best = pickBestArm(keypoints);
     if (!best) {
-      candidateFrames = 0;
-      activeArmSide = null;
-      setPostureBanner('Keep at least one arm clearly visible', '');
+      handlePostureLost('Keep hands & elbows in frame');
       return;
     }
+
+    postureGraceCount = 0;
+    currentPostureMode = posture.mode;
 
     const [shoulder, elbow, wrist] = best.points;
-    const armLen = dist(shoulder, elbow) + dist(elbow, wrist);
+    const armLen = Math.max(10, dist(shoulder, elbow) + dist(elbow, wrist));
+    const scale = posture.mode === 'front' ? Math.max(armLen * 0.85, posture.shoulderW || 40) : armLen;
+    const trackedShoulderY = posture.mode === 'front' ? posture.midS.y : shoulder.y;
+    const trackedWristY = posture.mode === 'front' ? getStableWristY(keypoints, wrist) : wrist.y;
 
-    // Hands must be anchored below shoulders (blocks raising hands in the air)
-    if (wrist.y < shoulder.y - armLen * 0.14) {
-      candidateFrames = 0;
-      setPostureBanner('Hands must stay down on the floor', '');
+    // Reject hands clearly raised above shoulder level in the air
+    if (trackedWristY < trackedShoulderY - scale * 0.30) {
+      handlePostureLost('Keep your hands planted down');
       return;
     }
 
-    setPostureBanner('Plank locked — ready to count', 'ok');
+    setPostureBanner(posture.mode === 'front' ? 'Front view locked' : 'Side view locked', 'ok');
 
     if (activeArmSide !== best.side) {
       activeArmSide = best.side;
@@ -1140,41 +1333,56 @@
       resetRepAnchor();
     } else {
       const rawAngle = computeAngle(shoulder, elbow, wrist);
-      smoothedAngle = smoothedAngle * 0.6 + rawAngle * 0.4;
+      smoothedAngle = smoothedAngle * 0.58 + rawAngle * 0.42;
     }
 
-    // Track anchor position while UP so we confirm shoulder drops while wrist stays planted
-    if (phase === 'up') {
-      if (upShoulderY === null || shoulder.y < upShoulderY) upShoulderY = shoulder.y;
-      if (upWristY === null) upWristY = wrist.y;
-      else upWristY = upWristY * 0.85 + wrist.y * 0.15;
+    const downAngleLimit = posture.mode === 'front' ? FRONT_DOWN_ANGLE : SIDE_DOWN_ANGLE;
+    const upAngleLimit = posture.mode === 'front' ? FRONT_UP_ANGLE : SIDE_UP_ANGLE;
+    const gap = trackedWristY - trackedShoulderY;
 
-      if (smoothedAngle <= DOWN_THRESHOLD) {
+    if (phase === 'up') {
+      // Keep the highest physical shoulder position in UP phase
+      if (upShoulderY === null || trackedShoulderY < upShoulderY) upShoulderY = trackedShoulderY;
+      if (upWristY === null) upWristY = trackedWristY;
+      else upWristY = upWristY * 0.86 + trackedWristY * 0.14;
+      if (upGap === null || gap > upGap) upGap = gap;
+
+      // Hands must start below shoulders at top to stop air waving / laptop gestures
+      const dropSoFar = trackedShoulderY - upShoulderY;
+      const compressedFront = posture.mode === 'front' && upGap > scale * 0.18 && gap <= upGap * 0.68 && dropSoFar >= Math.max(8, scale * 0.10);
+      const bentElbow = smoothedAngle <= downAngleLimit && (posture.mode === 'side' || dropSoFar >= Math.max(5, scale * 0.06));
+
+      if (bentElbow || compressedFront) {
         candidateFrames += 1;
         if (candidateFrames >= HOLD_FRAMES) {
           phase = 'down';
           candidateFrames = 0;
-          maxShoulderDropInRep = Math.max(0, shoulder.y - upShoulderY);
-          maxWristDriftInRep = Math.abs(wrist.y - upWristY);
+          maxShoulderDropInRep = Math.max(0, dropSoFar);
+          maxWristDriftInRep = Math.abs(trackedWristY - upWristY);
+          minGapInRep = gap;
           el.livePhase.textContent = 'DOWN';
+          updateFullscreenHud();
         }
       } else {
         candidateFrames = 0;
       }
     } else if (phase === 'down') {
-      if (upShoulderY !== null) {
-        maxShoulderDropInRep = Math.max(maxShoulderDropInRep, shoulder.y - upShoulderY);
-      }
+      const dropSoFar = upShoulderY !== null ? trackedShoulderY - upShoulderY : 0;
+      maxShoulderDropInRep = Math.max(maxShoulderDropInRep, dropSoFar);
       if (upWristY !== null) {
-        maxWristDriftInRep = Math.max(maxWristDriftInRep, Math.abs(wrist.y - upWristY));
+        maxWristDriftInRep = Math.max(maxWristDriftInRep, Math.abs(trackedWristY - upWristY));
       }
+      minGapInRep = minGapInRep === null ? gap : Math.min(minGapInRep, gap);
 
       const now = performance.now();
-      if (smoothedAngle >= UP_THRESHOLD && now - lastRepTime >= MIN_REP_INTERVAL_MS) {
+      const shoulderRoseBack = upShoulderY === null || trackedShoulderY <= upShoulderY + maxShoulderDropInRep * 0.58;
+      const extendedBack = smoothedAngle >= upAngleLimit || (posture.mode === 'front' && upGap !== null && gap >= upGap * 0.82 && shoulderRoseBack);
+
+      if (extendedBack && shoulderRoseBack && now - lastRepTime >= MIN_REP_INTERVAL_MS) {
         candidateFrames += 1;
         if (candidateFrames >= HOLD_FRAMES) {
-          const minDropRequired = Math.max(6, armLen * MIN_SHOULDER_DROP_FACTOR);
-          const wristPlantedOk = maxWristDriftInRep <= Math.max(maxShoulderDropInRep * 0.95, armLen * 0.28);
+          const minDropRequired = Math.max(8, scale * (posture.mode === 'front' ? FRONT_SHOULDER_DROP_FACTOR : SIDE_SHOULDER_DROP_FACTOR));
+          const wristPlantedOk = maxWristDriftInRep <= Math.max(maxShoulderDropInRep * 0.82, scale * 0.24);
 
           phase = 'up';
           candidateFrames = 0;
@@ -1187,10 +1395,14 @@
             const newTotal = goal.done + liveSetReps;
             const crossedGoal = prevTotal < goal.target && newTotal >= goal.target;
 
-            lastRepFlashUntil = now + 500;
+            lastRepFlashUntil = now + 450;
             el.liveSetReps.textContent = String(liveSetReps);
             el.livePhase.textContent = 'UP';
             updateLiveLeftReadout();
+            updateFullscreenHud();
+
+            // Big translucent blue number fade on screen every completed pushup!
+            triggerBigRepFlash(liveSetReps);
             playRepSound(crossedGoal);
 
             if (crossedGoal) {
@@ -1198,7 +1410,8 @@
             }
           } else {
             el.livePhase.textContent = 'UP';
-            setPostureBanner('Rep ignored — lower your chest with hands planted', '');
+            updateFullscreenHud();
+            setPostureBanner('Rep ignored — drop chest with hands planted', '');
           }
           resetRepAnchor();
         }
@@ -1208,14 +1421,14 @@
     }
   }
 
-  // ---- Auto-Stop on Daily/Test Goal ----
+  // ---- Auto-Stop on Daily / Test Goal ----
   function triggerGoalAutoStop(sessionToken) {
     if (goalStopTriggered) return;
     goalStopTriggered = true;
 
-    const goal = getActiveGoalState();
     el.livePhase.textContent = 'DONE';
-    setStatus('Goal hit! Saving…', 'complete');
+    updateFullscreenHud();
+    setStatus('Goal hit!', 'complete');
     setPostureBanner('GOAL COMPLETE!', 'ok');
 
     goalStopTimer = setTimeout(() => {
@@ -1248,12 +1461,12 @@
     const m = kpMap(keypoints);
     const sx = (x) => (mirrorFlag ? width - x : x);
     const strokeColor = strokeOverride || (goalStopTriggered || performance.now() < lastRepFlashUntil
-      ? '#22c55e'
+      ? 'rgba(56, 189, 248, 0.9)'
       : phase === 'down'
-        ? '#f59e0b'
-        : '#38bdf8');
+        ? 'rgba(245, 158, 11, 0.78)'
+        : 'rgba(56, 189, 248, 0.62)');
 
-    targetCtx.lineWidth = Math.max(3, width * 0.008);
+    targetCtx.lineWidth = Math.max(2.5, width * 0.006);
     targetCtx.strokeStyle = strokeColor;
     targetCtx.lineCap = 'round';
 
@@ -1270,10 +1483,10 @@
     for (const kp of keypoints) {
       if (!isValidKp(kp, MIN_CONF)) continue;
       targetCtx.beginPath();
-      targetCtx.arc(sx(kp.x), kp.y, Math.max(5, width * 0.012), 0, Math.PI * 2);
-      targetCtx.fillStyle = '#ffffff';
+      targetCtx.arc(sx(kp.x), kp.y, Math.max(4, width * 0.01), 0, Math.PI * 2);
+      targetCtx.fillStyle = 'rgba(255, 255, 255, 0.85)';
       targetCtx.fill();
-      targetCtx.lineWidth = 2;
+      targetCtx.lineWidth = 1.5;
       targetCtx.strokeStyle = strokeColor;
       targetCtx.stroke();
     }
@@ -1293,43 +1506,36 @@
     context.closePath();
   }
 
-  function drawCanvasHUD() {
-    const w = el.canvas.width;
-    const h = el.canvas.height;
+  // Burned-in stamp drawn ONLY onto the recorded proof video canvas (live UI uses frosted HTML HUD)
+  function drawRecordingStamp(targetCtx, w, h) {
     const pad = Math.round(w * 0.03);
     const goal = getActiveGoalState();
     const doneWithLive = goal.done + liveSetReps;
+    const boxW = Math.min(w * 0.68, 300);
+    const boxH = Math.round(Math.max(54, h * 0.095));
 
-    const boxW = Math.min(w * 0.72, 320);
-    const boxH = Math.round(Math.max(58, h * 0.1));
-    ctx.save();
-    ctx.fillStyle = goalStopTriggered ? 'rgba(22, 101, 52, 0.88)' : 'rgba(11, 15, 23, 0.76)';
-    roundRect(ctx, pad, pad, boxW, boxH, 12);
-    ctx.fill();
+    targetCtx.save();
+    targetCtx.fillStyle = goalStopTriggered ? 'rgba(22, 101, 52, 0.78)' : 'rgba(11, 15, 23, 0.64)';
+    roundRect(targetCtx, pad, pad, boxW, boxH, 12);
+    targetCtx.fill();
 
-    let headerText = getDayTitleLabel(goal.today, goal.isTest);
-    if (!sessionVerified) headerText = `VERIFYING ${profile ? profile.name.toUpperCase() : ''}`;
-    if (goalStopTriggered) headerText = 'GOAL COMPLETE!';
+    targetCtx.fillStyle = goalStopTriggered ? '#bbf7d0' : goal.isTest ? '#fcd34d' : '#38bdf8';
+    targetCtx.font = `700 ${Math.round(boxH * 0.25)}px -apple-system, sans-serif`;
+    targetCtx.fillText(goalStopTriggered ? 'GOAL COMPLETE!' : getDayTitleLabel(goal.today, goal.isTest), pad + 12, pad + boxH * 0.36, boxW - 24);
 
-    ctx.fillStyle = goalStopTriggered ? '#bbf7d0' : goal.isTest ? '#fcd34d' : '#38bdf8';
-    ctx.font = `700 ${Math.round(boxH * 0.24)}px -apple-system, sans-serif`;
-    ctx.fillText(headerText, pad + 12, pad + boxH * 0.36, boxW - 24);
+    targetCtx.fillStyle = '#eef2ff';
+    targetCtx.font = `800 ${Math.round(boxH * 0.42)}px -apple-system, sans-serif`;
+    targetCtx.fillText(`SET ${liveSetReps}  |  ${doneWithLive}/${goal.target}`, pad + 12, pad + boxH * 0.82, boxW - 24);
 
-    ctx.fillStyle = '#eef2ff';
-    ctx.font = `800 ${Math.round(boxH * 0.4)}px -apple-system, sans-serif`;
-    ctx.fillText(`SET ${liveSetReps}  |  ${doneWithLive}/${goal.target}`, pad + 12, pad + boxH * 0.82, boxW - 24);
-
-    if (isRecording) {
-      ctx.fillStyle = '#ef4444';
-      ctx.beginPath();
-      ctx.arc(w - pad - 14, pad + 18, 8, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#fff';
-      ctx.font = '700 13px -apple-system, sans-serif';
-      ctx.textAlign = 'right';
-      ctx.fillText('REC', w - pad - 28, pad + 22);
-    }
-    ctx.restore();
+    targetCtx.fillStyle = '#ef4444';
+    targetCtx.beginPath();
+    targetCtx.arc(w - pad - 14, pad + 18, 7, 0, Math.PI * 2);
+    targetCtx.fill();
+    targetCtx.fillStyle = '#fff';
+    targetCtx.font = '700 12px -apple-system, sans-serif';
+    targetCtx.textAlign = 'right';
+    targetCtx.fillText('REC', w - pad - 26, pad + 22);
+    targetCtx.restore();
   }
 
   // ---- MoveNet & Camera Helpers ----
@@ -1341,9 +1547,7 @@
     ];
     let lastErr = null;
     for (const c of attempts) {
-      try {
-        return await navigator.mediaDevices.getUserMedia(c);
-      } catch (err) {
+      try { return await navigator.mediaDevices.getUserMedia(c); } catch (err) {
         lastErr = err;
         if (err && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError')) throw err;
       }
@@ -1413,8 +1617,8 @@
     }
   }
 
-  // ---- Main Camera Loop ----
-  async function startCamera() {
+  // ---- Main Camera Lifecycle ----
+  async function startCamera(keepVerified = false) {
     if (isStartingCamera || isRunning || !profile) return;
     initAudio();
     clearNotice();
@@ -1430,18 +1634,23 @@
       renderStats();
     }
 
-    sessionVerified = false;
-    verifyMatchFrames = 0;
-    sessionTorsoHist = null;
-    bodyMismatchFrames = 0;
-    bodyMismatchActive = false;
+    if (!keepVerified) {
+      sessionVerified = false;
+      verifyMatchFrames = 0;
+      sessionTorsoHist = null;
+      bodyMismatchFrames = 0;
+      bodyMismatchActive = false;
+    }
+    countdownActive = false;
+    countdownDone = false;
+    postureGraceCount = 0;
     resetRepAnchor();
 
     isStartingCamera = true;
     const sessionToken = ++cameraSessionId;
     el.startCamBtn.disabled = true;
-    el.flipCamBtn.disabled = true;
-    setStatus('Opening camera…');
+    enterFullscreenCamera();
+    setStatus('Opening…');
 
     try {
       const acquired = await getCameraStream(facingMode);
@@ -1465,17 +1674,24 @@
 
       el.canvas.width = el.video.videoWidth || 640;
       el.canvas.height = el.video.videoHeight || 480;
-      el.cameraOverlayHint.classList.add('hidden');
       isRunning = true;
       el.startCamBtn.textContent = 'Stop Camera';
       setStatus('Loading AI…');
-      setPostureBanner(`Step 1: Look at camera to verify ${profile.name}`, '');
+      setPostureBanner(sessionVerified ? 'Starting countdown…' : `Look at camera to verify ${profile.name}`, '');
       requestWakeLock();
       loop(sessionToken);
 
       ensureDetector().then(() => {
-        if (isRunning && sessionToken === cameraSessionId && !sessionVerified) {
-          setStatus(detector ? 'Face Check' : aiStatus, detector ? 'warning' : '');
+        if (!isRunning || sessionToken !== cameraSessionId) return;
+        if (!detector) {
+          setStatus(aiStatus, 'warning');
+          setPostureBanner('AI failed to load — check internet & retry', 'danger');
+          return;
+        }
+        if (sessionVerified) {
+          startCountdownAndUnlock(sessionToken);
+        } else {
+          setStatus('Face Check', 'warning');
         }
       });
     } catch (err) {
@@ -1488,22 +1704,21 @@
     } finally {
       isStartingCamera = false;
       el.startCamBtn.disabled = false;
-      el.flipCamBtn.disabled = false;
     }
   }
 
   function stopCamera(saveClipIfPositive = true, repsOverride = null) {
     cameraSessionId += 1;
     clearGoalStopTimer();
+    clearCountdown();
     const repsToUse = repsOverride !== null ? repsOverride : liveSetReps;
     const shouldSave = saveClipIfPositive && repsToUse > 0;
 
     isRunning = false;
+    countdownDone = false;
     lastKeypoints = [];
 
-    if (isRecording) {
-      stopRecording(shouldSave, repsToUse);
-    }
+    if (isRecording) stopRecording(shouldSave, repsToUse);
     if (rafId) {
       cancelAnimationFrame(rafId);
       rafId = null;
@@ -1515,14 +1730,14 @@
     el.video.srcObject = null;
     ctx.clearRect(0, 0, el.canvas.width, el.canvas.height);
     el.startCamBtn.textContent = 'Start Camera';
-    el.cameraOverlayHint.classList.remove('hidden');
+    exitFullscreenCamera();
     setStatus('Idle');
     setPostureBanner('', '');
     releaseWakeLock();
   }
 
   async function runPoseDetection(sessionToken) {
-    if (!detector || isDetecting || aiDisabled || goalStopTriggered) return;
+    if (!detector || isDetecting || aiDisabled || goalStopTriggered || countdownActive) return;
     if (el.video.readyState < 2 || el.video.videoWidth === 0) return;
 
     isDetecting = true;
@@ -1535,10 +1750,10 @@
       if (lastKeypoints.length > 0) {
         processMainFrame(lastKeypoints, sessionToken);
       } else {
-        candidateFrames = 0;
         verifyMatchFrames = 0;
+        if (countdownDone) handlePostureLost('No body detected in frame');
       }
-    } catch (err) {
+    } catch (_) {
       if (!isRunning || sessionToken !== cameraSessionId) return;
       aiErrorCount += 1;
       if (!aiFallbackTried && typeof tf !== 'undefined') {
@@ -1555,8 +1770,7 @@
 
   function compositeRecordingFrame() {
     if (!recordCanvas || !recordCtx || el.video.readyState < 2) return;
-    const w = recordCanvas.width;
-    const h = recordCanvas.height;
+    const w = recordCanvas.width, h = recordCanvas.height;
     recordCtx.fillStyle = '#06090f';
     recordCtx.fillRect(0, 0, w, h);
     recordCtx.save();
@@ -1567,6 +1781,7 @@
     recordCtx.drawImage(el.video, 0, 0, w, h);
     recordCtx.restore();
     recordCtx.drawImage(el.canvas, 0, 0, w, h);
+    drawRecordingStamp(recordCtx, w, h);
   }
 
   function loop(sessionToken) {
@@ -1581,10 +1796,9 @@
     }
 
     ctx.clearRect(0, 0, el.canvas.width, el.canvas.height);
-    if (lastKeypoints.length > 0 && sessionVerified) {
+    if (lastKeypoints.length > 0 && countdownDone) {
       drawSkeletonOn(ctx, el.canvas.width, el.canvas.height, lastKeypoints, facingMode === 'user');
     }
-    drawCanvasHUD();
 
     if (isRecording) compositeRecordingFrame();
     rafId = requestAnimationFrame(() => loop(sessionToken));
@@ -1593,13 +1807,7 @@
   // ---- Auto Recording & Save to IndexedDB History ----
   function pickMimeType() {
     if (typeof MediaRecorder === 'undefined' || !MediaRecorder.isTypeSupported) return '';
-    const candidates = [
-      'video/mp4;codecs=avc1',
-      'video/mp4',
-      'video/webm;codecs=vp9',
-      'video/webm;codecs=vp8',
-      'video/webm'
-    ];
+    const candidates = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
     for (const type of candidates) {
       try { if (MediaRecorder.isTypeSupported(type)) return type; } catch (_) {}
     }
@@ -1746,7 +1954,6 @@
 
     const text = document.createElement('span');
     text.textContent = summaryText;
-
     const actions = document.createElement('div');
     actions.className = 'proof-actions';
 
@@ -1775,11 +1982,10 @@
     el.proofResultArea.appendChild(actions);
   }
 
-  // ---- History View Rendering & Playback Modal ----
+  // ---- History View & Playback Modal ----
   async function renderHistoryView() {
     const items = await listProofVideos();
     el.menuHistoryBadge.textContent = String(items.length);
-
     const totalBytes = items.reduce((s, it) => s + (it.sizeBytes || 0), 0);
     el.historyStorageInfo.textContent = `${items.length} ${items.length === 1 ? 'video' : 'videos'} · ${(totalBytes / 1024 / 1024).toFixed(1)} MB on this device`;
 
@@ -1798,7 +2004,6 @@
 
       const top = document.createElement('div');
       top.className = 'history-item-top';
-
       const info = document.createElement('div');
       const title = document.createElement('div');
       title.className = 'history-title';
@@ -1807,9 +2012,7 @@
 
       const sub = document.createElement('div');
       sub.className = 'history-sub';
-      const t = new Date(item.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-      sub.textContent = `${t} · ${(item.sizeBytes / 1024 / 1024).toFixed(2)} MB`;
-
+      sub.textContent = `${new Date(item.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · ${(item.sizeBytes / 1024 / 1024).toFixed(2)} MB`;
       info.appendChild(title);
       info.appendChild(sub);
 
@@ -1860,10 +2063,7 @@
     let file = null;
     try { file = new File([item.blob], fileName, { type: item.mimeType || item.blob.type }); } catch (_) {}
     if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
-      try {
-        await navigator.share({ files: [file], title: `${item.dayLabel} — ${item.reps} reps` });
-        return;
-      } catch (_) {}
+      try { await navigator.share({ files: [file], title: `${item.dayLabel} — ${item.reps} reps` }); return; } catch (_) {}
     }
     const url = URL.createObjectURL(item.blob);
     const a = document.createElement('a');
@@ -1888,7 +2088,6 @@
     dlBtn.textContent = 'Share / Save';
     dlBtn.addEventListener('click', () => shareOrDownloadRecord(item));
     el.videoModalActions.appendChild(dlBtn);
-
     el.videoModal.classList.remove('hidden');
   }
 
@@ -1896,10 +2095,7 @@
     el.modalVideoPlayer.pause();
     el.modalVideoPlayer.removeAttribute('src');
     el.modalVideoPlayer.load();
-    if (modalObjectUrl) {
-      URL.revokeObjectURL(modalObjectUrl);
-      modalObjectUrl = null;
-    }
+    if (modalObjectUrl) { URL.revokeObjectURL(modalObjectUrl); modalObjectUrl = null; }
     el.videoModal.classList.add('hidden');
   }
 
@@ -1907,9 +2103,7 @@
   function generateRandomCode() {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     let out = '';
-    for (let i = 0; i < 6; i += 1) {
-      out += chars.charAt(Math.floor(Math.random() * chars.length));
-    }
+    for (let i = 0; i < 6; i += 1) out += chars.charAt(Math.floor(Math.random() * chars.length));
     return out;
   }
 
@@ -2051,7 +2245,6 @@
       el.friendsContent.classList.add('hidden');
       return;
     }
-
     el.friendsNoServer.classList.add('hidden');
     el.friendsContent.classList.remove('hidden');
     el.friendsCodePill.textContent = settings.serverCode;
@@ -2092,7 +2285,6 @@
         targetToday,
         completedToday: doneToday >= targetToday,
         streak: Number(m.streak) || 0,
-        yearTotal: Number(m.yearTotal) || 0,
         updatedAt: Number(m.updatedAt) || 0,
         staleDate: !isSameDay
       };
@@ -2111,17 +2303,14 @@
     normalized.forEach((m) => {
       const card = document.createElement('div');
       card.className = `friend-card${m.completedToday ? ' done' : ''}`;
-
       const top = document.createElement('div');
       top.className = 'friend-top';
       const nameEl = document.createElement('span');
       nameEl.className = 'friend-name';
       nameEl.textContent = m.deviceId === deviceId ? `${m.name} (You)` : m.name;
-
       const statusEl = document.createElement('span');
       statusEl.className = `friend-status ${m.completedToday ? 'done' : 'pending'}`;
       statusEl.textContent = m.completedToday ? 'DONE' : 'NOT YET';
-
       top.appendChild(nameEl);
       top.appendChild(statusEl);
 
@@ -2137,11 +2326,7 @@
       const leftMeta = document.createElement('span');
       leftMeta.textContent = `${m.doneToday} / ${m.targetToday} reps · ${m.streak}d streak`;
       const rightMeta = document.createElement('span');
-      if (m.staleDate) {
-        rightMeta.textContent = 'Not active today';
-      } else if (m.updatedAt) {
-        rightMeta.textContent = new Date(m.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-      }
+      rightMeta.textContent = m.staleDate ? 'Not active today' : (m.updatedAt ? new Date(m.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '');
       meta.appendChild(leftMeta);
       meta.appendChild(rightMeta);
 
@@ -2218,6 +2403,7 @@
     el.testModeDesc.classList.toggle('hidden', isTestMode);
 
     updateLiveLeftReadout();
+    updateFullscreenHud();
     renderSetsList(toDateKey(today));
   }
 
@@ -2293,10 +2479,12 @@
     candidateFrames = 0;
     lastRepTime = -MIN_REP_INTERVAL_MS;
     activeArmSide = null;
+    postureGraceCount = 0;
     resetRepAnchor();
     el.liveSetReps.textContent = '0';
     el.livePhase.textContent = 'UP';
     updateLiveLeftReadout();
+    updateFullscreenHud();
   }
 
   function logReps(reps, mode) {
@@ -2374,28 +2562,23 @@
       c.fill();
       roundRect(c, 560, 790, 390, 170, 24);
       c.fill();
-
       c.fillStyle = '#94a3b8';
       c.font = '700 28px -apple-system, sans-serif';
       c.fillText('STREAK', 165, 850);
       c.fillText('2027 TOTAL', 595, 850);
-
       c.fillStyle = '#eef2ff';
       c.font = '800 58px -apple-system, sans-serif';
       c.fillText(`${streak} days`, 165, 920, 330);
       c.fillText(`${yearDone.toLocaleString()}`, 595, 920, 330);
-
       c.fillStyle = '#94a3b8';
       c.font = '700 28px -apple-system, sans-serif';
       c.fillText(`SETS LOGGED (${sets.length})`, 130, 1050);
-
       c.fillStyle = '#cbd5e1';
       c.font = '600 32px -apple-system, sans-serif';
       const breakdown = sets.length
         ? sets.slice(0, 14).map((s) => s.reps).join(' + ') + (sets.length > 14 ? ' + …' : '')
         : 'None yet';
       c.fillText(breakdown, 130, 1110, 820);
-
       c.fillStyle = '#64748b';
       c.font = '600 26px -apple-system, sans-serif';
       c.fillText(`${((yearDone / yearTotal) * 100).toFixed(2)}% toward 66,795`, 130, 1210, 820);
@@ -2407,10 +2590,14 @@
     }, 'image/png');
   }
 
-  // ---- First-Use Onboarding (Name -> Face Scan -> Body & Pose Scan) ----
+  // ---- Upgraded Onboarding (Name -> 2-Part Face Scan w/ Liveness -> Body Scan) ----
   function showOnboarding() {
     if (isRunning) stopCamera(false);
     stopOnboardingCamera();
+    if (!el.obNameInput.value.trim()) {
+      const oldName = getOldProfileName();
+      if (oldName) el.obNameInput.value = oldName;
+    }
     el.onboardingScreen.classList.remove('hidden');
     showOnboardingStep(1);
   }
@@ -2431,14 +2618,10 @@
   function stopOnboardingCamera() {
     obSessionId += 1;
     obScanMode = null;
-    if (obRafId) {
-      cancelAnimationFrame(obRafId);
-      obRafId = null;
-    }
-    if (obStream) {
-      obStream.getTracks().forEach((t) => t.stop());
-      obStream = null;
-    }
+    obFaceSubPhase = 'straight';
+    obTurnFrames = 0;
+    if (obRafId) { cancelAnimationFrame(obRafId); obRafId = null; }
+    if (obStream) { obStream.getTracks().forEach((t) => t.stop()); obStream = null; }
     el.obFaceVideo.srcObject = null;
     el.obBodyVideo.srcObject = null;
     obFaceCtx.clearRect(0, 0, el.obFaceCanvas.width, el.obFaceCanvas.height);
@@ -2450,6 +2633,9 @@
     stopOnboardingCamera();
     obScanMode = mode;
     obSamples = [];
+    obFaceSubPhase = 'straight';
+    obFaceBaseYaw = 0;
+    obTurnFrames = 0;
     const token = ++obSessionId;
 
     const videoEl = mode === 'face' ? el.obFaceVideo : el.obBodyVideo;
@@ -2481,7 +2667,6 @@
         return;
       }
 
-      const needed = 5;
       const tick = async () => {
         if (token !== obSessionId || !obScanMode) return;
         if (videoEl.readyState >= 2 && videoEl.videoWidth > 0 && !obDetecting) {
@@ -2497,38 +2682,99 @@
             ctxEl.clearRect(0, 0, canvasEl.width, canvasEl.height);
 
             if (mode === 'face') {
-              const res = extractFaceSample(videoEl, kps);
-              if (res.ok) {
-                obSamples.push(res.sample);
-                pillEl.textContent = `Scanning ${obSamples.length}/${needed}`;
-                hintEl.textContent = 'Hold still…';
-                if (obSamples.length >= needed) {
-                  obDraftFace = {
-                    lumaVec: normalizeZeroMean(avgVectors(obSamples.map((x) => x.lumaVec))),
-                    bands: avgVectors(obSamples.map((x) => x.bands)),
-                    noseDropRatio: obSamples.reduce((a, b) => a + b.noseDropRatio, 0) / obSamples.length,
-                    earToEyeRatio: (() => {
-                      const ears = obSamples.map((x) => x.earToEyeRatio).filter((v) => v !== null);
-                      return ears.length ? ears.reduce((a, b) => a + b, 0) / ears.length : null;
-                    })()
-                  };
-                  obDraftFaceThumb = obSamples[obSamples.length - 1].thumb;
-                  playVerifiedSound();
-                  showOnboardingStep(3);
-                  return;
+              if (obFaceSubPhase === 'straight') {
+                const res = extractFaceSample(videoEl, kps, false);
+                if (res.ok) {
+                  // Reject inconsistent frames during enrollment (e.g., someone else stepping in)
+                  if (obSamples.length > 0) {
+                    const prevMean = {
+                      lumaVec: normalizeZeroMean(avgVectors(obSamples.map((x) => x.lumaVec))),
+                      gradVec: normalizeUnit(avgVectors(obSamples.map((x) => x.gradVec))),
+                      bands: avgVectors(obSamples.map((x) => x.bands)),
+                      noseDropRatio: obSamples[0].noseDropRatio,
+                      earToEyeRatio: obSamples[0].earToEyeRatio
+                    };
+                    if (compareFaceToProfile(res.sample, prevMean).total < 0.65) {
+                      obSamples = [];
+                      pillEl.textContent = 'Hold steady';
+                      hintEl.textContent = 'Face changed — stay centered and hold still.';
+                      obRafId = requestAnimationFrame(tick);
+                      return;
+                    }
+                  }
+                  obSamples.push(res.sample);
+                  pillEl.textContent = `Straight ${obSamples.length}/${FACE_ENROLL_STRAIGHT_FRAMES}`;
+                  hintEl.textContent = 'Look straight and hold still…';
+                  if (obSamples.length >= FACE_ENROLL_STRAIGHT_FRAMES) {
+                    obDraftFace = {
+                      lumaVec: normalizeZeroMean(avgVectors(obSamples.map((x) => x.lumaVec))),
+                      gradVec: normalizeUnit(avgVectors(obSamples.map((x) => x.gradVec))),
+                      bands: avgVectors(obSamples.map((x) => x.bands)),
+                      noseDropRatio: obSamples.reduce((a, b) => a + b.noseDropRatio, 0) / obSamples.length,
+                      earToEyeRatio: (() => {
+                        const ears = obSamples.map((x) => x.earToEyeRatio).filter((v) => v !== null);
+                        return ears.length ? ears.reduce((a, b) => a + b, 0) / ears.length : null;
+                      })()
+                    };
+                    obDraftFaceThumb = obSamples[obSamples.length - 1].thumb;
+                    obFaceBaseYaw = obSamples.reduce((a, b) => a + b.signedYaw, 0) / obSamples.length;
+                    obFaceSubPhase = 'turn';
+                    obTurnFrames = 0;
+                    playTone(620, 90, 0, 'sine', 0.12);
+                    pillEl.textContent = 'Turn head';
+                    hintEl.textContent = 'Now turn your head slightly left or right for liveness check.';
+                    el.obFaceInstructions.textContent = 'Liveness check: gently turn your head slightly left or right while staying in the oval.';
+                  }
+                } else {
+                  pillEl.textContent = 'Align face';
+                  hintEl.textContent = res.reason;
                 }
               } else {
-                pillEl.textContent = 'Align face';
-                hintEl.textContent = res.reason;
+                // Stage 2: slight left/right turn liveness check
+                const res = extractFaceSample(videoEl, kps, true);
+                if (res.ok) {
+                  const yawDelta = Math.abs(res.sample.signedYaw - obFaceBaseYaw);
+                  const stillSimilar = compareFaceToProfile(res.sample, obDraftFace).lumaSim >= 0.30;
+                  if (yawDelta >= 0.22 && stillSimilar) {
+                    obTurnFrames += 1;
+                    pillEl.textContent = `Liveness ${obTurnFrames}/${FACE_ENROLL_TURN_FRAMES}`;
+                    hintEl.textContent = 'Hold that angle…';
+                    if (obTurnFrames >= FACE_ENROLL_TURN_FRAMES) {
+                      playVerifiedSound();
+                      showOnboardingStep(3);
+                      return;
+                    }
+                  } else if (!stillSimilar) {
+                    obTurnFrames = 0;
+                    hintEl.textContent = 'Keep the same person inside the oval and turn gently.';
+                  } else {
+                    hintEl.textContent = 'Turn your head a bit more to the left or right.';
+                  }
+                } else {
+                  hintEl.textContent = res.reason;
+                }
               }
             } else {
               const res = extractBodySample(videoEl, kps);
               drawSkeletonOn(ctxEl, canvasEl.width, canvasEl.height, kps, true, res.ok ? '#22c55e' : '#f59e0b');
               if (res.ok) {
+                if (obSamples.length > 0) {
+                  const refS = obSamples[0].shoulderToTorso;
+                  const refT = obSamples[0].torsoToThigh;
+                  const diffS = Math.abs(res.sample.shoulderToTorso - refS) / Math.max(0.01, refS);
+                  const diffT = Math.abs(res.sample.torsoToThigh - refT) / Math.max(0.01, refT);
+                  if (diffS > 0.28 || diffT > 0.28) {
+                    obSamples = [];
+                    pillEl.textContent = 'Hold still';
+                    hintEl.textContent = 'Pose shifted — keep yourself steady in frame.';
+                    obRafId = requestAnimationFrame(tick);
+                    return;
+                  }
+                }
                 obSamples.push(res.sample);
-                pillEl.textContent = `Scanning ${obSamples.length}/${needed}`;
+                pillEl.textContent = `Scanning ${obSamples.length}/${BODY_ENROLL_FRAMES}`;
                 hintEl.textContent = 'Hold pose…';
-                if (obSamples.length >= needed) {
+                if (obSamples.length >= BODY_ENROLL_FRAMES) {
                   const avgField = (key) => {
                     const vals = obSamples.map((x) => x[key]).filter((v) => v !== null);
                     return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
@@ -2539,8 +2785,8 @@
                     upperToForearm: avgField('upperToForearm'),
                     thighToShin: avgField('thighToShin')
                   };
-
                   saveProfile({
+                    version: 2,
                     name: obDraftName,
                     face: obDraftFace,
                     faceThumb: obDraftFaceThumb,
@@ -2552,7 +2798,7 @@
                   el.onboardingScreen.classList.add('hidden');
                   renderStats();
                   syncMemberToServer();
-                  showNotice(`Profile saved for ${obDraftName}. You're ready to start!`);
+                  showNotice(`Security profile saved for ${obDraftName}. You're ready to start!`);
                   return;
                 }
               } else {
@@ -2571,6 +2817,53 @@
     } catch (err) {
       pillEl.textContent = 'Cam error';
       hintEl.textContent = `Could not open camera (${err.name || err.message}). Allow camera permission and retry.`;
+    }
+  }
+
+  // ---- Shared Action Handlers (Regular & Fullscreen Buttons) ----
+  async function handleFlipCamera() {
+    if (isStartingCamera) return;
+    const preserveVerified = isRunning && sessionVerified;
+    const preserveReps = liveSetReps;
+    facingMode = facingMode === 'user' ? 'environment' : 'user';
+    if (isRunning) {
+      stopCamera(false);
+      liveSetReps = preserveReps;
+      el.liveSetReps.textContent = String(liveSetReps);
+      updateLiveLeftReadout();
+      await startCamera(preserveVerified);
+    }
+  }
+
+  function handleSaveSet() {
+    if (liveSetReps <= 0) {
+      if (!isRunning) showNotice('No reps counted in this set yet.', true);
+      else setPostureBanner('No reps to save yet', '');
+      return;
+    }
+    const savedReps = liveSetReps;
+    if (isTestMode) {
+      testDone += savedReps;
+      showNotice(`Saved ${savedReps} test ${savedReps === 1 ? 'rep' : 'reps'} (${testDone}/${testTarget}).`);
+    } else {
+      logReps(savedReps, 'camera');
+      showNotice(`Saved ${savedReps} ${savedReps === 1 ? 'rep' : 'reps'} to today's log.`);
+    }
+    if (isRecording) stopRecording(true, savedReps);
+    resetCounterState();
+    renderStats();
+    if (isRunning && countdownDone && typeof MediaRecorder !== 'undefined') {
+      startAutoRecording();
+    }
+  }
+
+  function handleResetSet() {
+    if (liveSetReps > 0 && !confirm(`Reset current set (${liveSetReps} reps)?`)) return;
+    clearNotice();
+    if (isRecording) stopRecording(false, 0);
+    resetCounterState();
+    if (isRunning && countdownDone && typeof MediaRecorder !== 'undefined') {
+      startAutoRecording();
     }
   }
 
@@ -2599,9 +2892,7 @@
   el.goToFriendsFromJoinBtn.addEventListener('click', () => switchView('friends'));
 
   el.closeVideoModalBtn.addEventListener('click', closeVideoModal);
-  el.videoModal.addEventListener('click', (e) => {
-    if (e.target === el.videoModal) closeVideoModal();
-  });
+  el.videoModal.addEventListener('click', (e) => { if (e.target === el.videoModal) closeVideoModal(); });
 
   // Onboarding
   el.obNextToFaceBtn.addEventListener('click', () => {
@@ -2620,51 +2911,26 @@
   el.obStartFaceScanBtn.addEventListener('click', () => startOnboardingScan('face'));
   el.obStartBodyScanBtn.addEventListener('click', () => startOnboardingScan('body'));
 
-  // Counter camera buttons
+  // Counter camera buttons (both main view & fullscreen bar)
   el.startCamBtn.addEventListener('click', () => {
     if (isRunning) stopCamera(liveSetReps > 0, liveSetReps);
-    else startCamera();
+    else startCamera(false);
   });
-
-  el.flipCamBtn.addEventListener('click', async () => {
-    if (isStartingCamera) return;
-    facingMode = facingMode === 'user' ? 'environment' : 'user';
-    if (isRunning) {
-      stopCamera(false);
-      await startCamera();
+  el.flipCamBtn.addEventListener('click', handleFlipCamera);
+  el.fsFlipBtn.addEventListener('click', handleFlipCamera);
+  el.saveSetBtn.addEventListener('click', handleSaveSet);
+  el.fsSaveBtn.addEventListener('click', handleSaveSet);
+  el.resetSetBtn.addEventListener('click', handleResetSet);
+  el.fsResetBtn.addEventListener('click', handleResetSet);
+  el.fsStopBtn.addEventListener('click', () => {
+    const reps = liveSetReps;
+    if (reps > 0) {
+      if (isTestMode) testDone += reps;
+      else logReps(reps, 'camera');
     }
-  });
-
-  el.saveSetBtn.addEventListener('click', () => {
-    if (liveSetReps <= 0) {
-      showNotice('No reps counted in this set yet.', true);
-      return;
-    }
-    const savedReps = liveSetReps;
-    if (isTestMode) {
-      testDone += savedReps;
-      showNotice(`Saved ${savedReps} test ${savedReps === 1 ? 'rep' : 'reps'} (${testDone}/${testTarget}).`);
-    } else {
-      logReps(savedReps, 'camera');
-      showNotice(`Saved ${savedReps} ${savedReps === 1 ? 'rep' : 'reps'} to today's log.`);
-    }
-    if (isRecording) stopRecording(true, savedReps);
+    stopCamera(reps > 0, reps);
     resetCounterState();
     renderStats();
-    // Restart auto-recording for the next set if camera stays open
-    if (isRunning && sessionVerified && typeof MediaRecorder !== 'undefined') {
-      startAutoRecording();
-    }
-  });
-
-  el.resetSetBtn.addEventListener('click', () => {
-    if (liveSetReps > 0 && !confirm(`Reset current set (${liveSetReps} reps)?`)) return;
-    clearNotice();
-    if (isRecording) stopRecording(false, 0);
-    resetCounterState();
-    if (isRunning && sessionVerified && typeof MediaRecorder !== 'undefined') {
-      startAutoRecording();
-    }
   });
 
   el.proofCardBtn.addEventListener('click', generateProofCard);
@@ -2707,7 +2973,6 @@
     renderStats();
     showNotice(`Test Mode set to ${clean} ${clean === 1 ? 'rep' : 'reps'}. Tap Start Camera to test.`);
   }
-
   el.testModeToggleBtn.addEventListener('click', () => {
     if (isRunning) stopCamera(false);
     resetCounterState();
@@ -2743,12 +3008,8 @@
   el.createServerBtn.addEventListener('click', handleCreateServer);
   el.joinServerBtn.addEventListener('click', handleJoinServer);
   el.copyServerCodeBtn.addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(settings.serverCode);
-      el.joinFeedback.textContent = `Copied ${settings.serverCode}!`;
-    } catch (_) {
-      el.joinFeedback.textContent = `Share code: ${settings.serverCode}`;
-    }
+    try { await navigator.clipboard.writeText(settings.serverCode); el.joinFeedback.textContent = `Copied ${settings.serverCode}!`; }
+    catch (_) { el.joinFeedback.textContent = `Share code: ${settings.serverCode}`; }
   });
   el.leaveServerBtn.addEventListener('click', () => {
     if (!confirm(`Leave server ${settings.serverCode}? Your personal logs and History videos stay saved.`)) return;
@@ -2768,7 +3029,6 @@
     saveSettings();
     renderSettingsView();
   });
-
   el.rescanProfileBtn.addEventListener('click', () => {
     if (!confirm('Re-scan your name, face, and body? Your pushup logs and History videos will NOT be deleted.')) return;
     localStorage.removeItem(PROFILE_KEY);
@@ -2781,7 +3041,6 @@
     switchView('counter');
     showOnboarding();
   });
-
   el.saveDbUrlBtn.addEventListener('click', () => {
     const clean = sanitizeDbUrl(el.dbUrlInput.value);
     if (!clean.startsWith('https://')) {
@@ -2790,17 +3049,15 @@
     }
     settings.dbUrl = clean;
     saveSettings();
-    el.settingsFeedback.textContent = 'Server Sync URL saved! Join/create a 6-character code to sync live.';
+    el.settingsFeedback.textContent = 'Server Sync URL saved!';
     syncMemberToServer();
   });
-
   el.clearDbUrlBtn.addEventListener('click', () => {
     settings.dbUrl = '';
     el.dbUrlInput.value = '';
     saveSettings();
     el.settingsFeedback.textContent = 'Server Sync URL cleared.';
   });
-
   el.exportBtn.addEventListener('click', () => {
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -2810,7 +3067,6 @@
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
   });
-
   el.importFileInput.addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -2847,7 +3103,6 @@
       e.target.value = '';
     }
   });
-
   el.clearTodayBtn.addEventListener('click', () => {
     const key = toDateKey(new Date());
     if (!(data.logs[key]?.length)) return;
