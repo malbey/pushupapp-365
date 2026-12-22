@@ -1306,10 +1306,10 @@ function extractFaceSample(videoEl, keypoints, allowTurnedYaw = false) {
     return inter / 3;
   }
 
-  function extractBodySample(videoEl, keypoints) {
+function extractBodySample(videoEl, keypoints) {
     const m = kpMap(keypoints);
     const req = ['left_shoulder', 'right_shoulder', 'left_hip', 'right_hip', 'left_knee', 'right_knee'];
-    if (!req.every((n) => isValidKp(m[n], 0.35))) {
+    if (!req.every((n) => isValidKp(m[n], 0.28))) {
       return { ok: false, reason: 'Show shoulders, hips & knees' };
     }
 
@@ -1320,7 +1320,7 @@ function extractFaceSample(videoEl, keypoints, allowTurnedYaw = false) {
 
     const torsoLen = dist(midS, midH);
     const thighLen = dist(midH, midK);
-    if (torsoLen < 25 || thighLen < 20 || shoulderW < 15) {
+    if (torsoLen < 22 || thighLen < 18 || shoulderW < 14) {
       return { ok: false, reason: 'Move back slightly' };
     }
 
@@ -1331,18 +1331,18 @@ function extractFaceSample(videoEl, keypoints, allowTurnedYaw = false) {
       thighToShin: null
     };
 
-    if (isValidKp(m.left_ankle, 0.35) && isValidKp(m.right_ankle, 0.35)) {
+    if (isValidKp(m.left_ankle, 0.28) && isValidKp(m.right_ankle, 0.28)) {
       const midA = { x: (m.left_ankle.x + m.right_ankle.x) / 2, y: (m.left_ankle.y + m.right_ankle.y) / 2 };
       const shinLen = dist(midK, midA);
-      if (shinLen > 15) ratios.thighToShin = thighLen / shinLen;
+      if (shinLen > 14) ratios.thighToShin = thighLen / shinLen;
     }
 
     const ls = [m.left_shoulder, m.left_elbow, m.left_wrist];
     const rs = [m.right_shoulder, m.right_elbow, m.right_wrist];
-    if (ls.every((p) => isValidKp(p, 0.35))) {
+    if (ls.every((p) => isValidKp(p, 0.28))) {
       const f = dist(ls[1], ls[2]);
       if (f > 10) ratios.upperToForearm = dist(ls[0], ls[1]) / f;
-    } else if (rs.every((p) => isValidKp(p, 0.35))) {
+    } else if (rs.every((p) => isValidKp(p, 0.28))) {
       const f = dist(rs[1], rs[2]);
       if (f > 10) ratios.upperToForearm = dist(rs[0], rs[1]) / f;
     }
@@ -1350,21 +1350,313 @@ function extractFaceSample(videoEl, keypoints, allowTurnedYaw = false) {
     return { ok: true, sample: ratios };
   }
 
-  function checkLiveBodyConsistency(keypoints) {
-    if (!profile || !profile.body) return true;
+  // Only compare torso colors captured in pushup position (never standing limb ratios,
+  // which foreshorten heavily as elbows bend in 2D camera view)
+function extractBodySample(videoEl, keypoints) {
     const m = kpMap(keypoints);
-    let checks = 0, passed = 0;
+    const req = ['left_shoulder', 'right_shoulder', 'left_hip', 'right_hip', 'left_knee', 'right_knee'];
+    if (!req.every((n) => isValidKp(m[n], 0.28))) {
+      return { ok: false, reason: 'Show shoulders, hips & knees' };
+    }
 
-    const best = pickBestArm(keypoints);
-    if (best && profile.body.upperToForearm) {
-      const upper = dist(best.points[0], best.points[1]);
-      const fore = dist(best.points[1], best.points[2]);
-      if (fore > 12 && upper > 12) {
-        const err = Math.abs((upper / fore) - profile.body.upperToForearm) / profile.body.upperToForearm;
-        checks += 1;
-        if (err <= 0.55) passed += 1;
+    const shoulderW = dist(m.left_shoulder, m.right_shoulder);
+    const midS = { x: (m.left_shoulder.x + m.right_shoulder.x) / 2, y: (m.left_shoulder.y + m.right_shoulder.y) / 2 };
+    const midH = { x: (m.left_hip.x + m.right_hip.x) / 2, y: (m.left_hip.y + m.right_hip.y) / 2 };
+    const midK = { x: (m.left_knee.x + m.right_knee.x) / 2, y: (m.left_knee.y + m.right_knee.y) / 2 };
+
+    const torsoLen = dist(midS, midH);
+    const thighLen = dist(midH, midK);
+    if (torsoLen < 22 || thighLen < 18 || shoulderW < 14) {
+      return { ok: false, reason: 'Move back slightly' };
+    }
+
+    const ratios = {
+      shoulderToTorso: shoulderW / torsoLen,
+      torsoToThigh: torsoLen / thighLen,
+      upperToForearm: null,
+      thighToShin: null
+    };
+
+    if (isValidKp(m.left_ankle, 0.28) && isValidKp(m.right_ankle, 0.28)) {
+      const midA = { x: (m.left_ankle.x + m.right_ankle.x) / 2, y: (m.left_ankle.y + m.right_ankle.y) / 2 };
+      const shinLen = dist(midK, midA);
+      if (shinLen > 14) ratios.thighToShin = thighLen / shinLen;
+    }
+
+    const ls = [m.left_shoulder, m.left_elbow, m.left_wrist];
+    const rs = [m.right_shoulder, m.right_elbow, m.right_wrist];
+    if (ls.every((p) => isValidKp(p, 0.28))) {
+      const f = dist(ls[1], ls[2]);
+      if (f > 10) ratios.upperToForearm = dist(ls[0], ls[1]) / f;
+    } else if (rs.every((p) => isValidKp(p, 0.28))) {
+      const f = dist(rs[1], rs[2]);
+      if (f > 10) ratios.upperToForearm = dist(rs[0], rs[1]) / f;
+    }
+
+    return { ok: true, sample: ratios };
+  }
+
+  // Only compare torso colors captured in pushup position (never standing limb ratios,
+  // which foreshorten heavily as elbows bend in 2D camera view)
+  function checkLiveBodyConsistency(keypoints) {
+    if (!sessionTorsoHist) return true;
+    const m = kpMap(keypoints);
+    const fullTorsoVisible =
+      isValidKp(m.left_shoulder, 0.35) &&
+      isValidKp(m.right_shoulder, 0.35) &&
+      isValidKp(m.left_hip, 0.35) &&
+      isValidKp(m.right_hip, 0.35);
+    if (!fullTorsoVisible) return true;
+
+    const liveHist = extractTorsoHistogram(el.video, keypoints);
+    if (!liveHist) return true;
+    return histogramSimilarity(sessionTorsoHist, liveHist) >= 0.25;
+  }
+
+  // ---- Flexible Pushup Posture Validator (Front View w/o Knees + Side View w/ Hysteresis) ----
+  function checkPushupPosture(keypoints) {
+    const m = kpMap(keypoints);
+    const hasLS = isValidKp(m.left_shoulder, MIN_CONF);
+    const hasRS = isValidKp(m.right_shoulder, MIN_CONF);
+    const hasLH = isValidKp(m.left_hip, 0.30);
+    const hasRH = isValidKp(m.right_hip, 0.30);
+
+    if (!hasLS && !hasRS) {
+      return { ok: false, reason: 'Keep your shoulders in view' };
+    }
+
+    const midS = hasLS && hasRS
+      ? { x: (m.left_shoulder.x + m.right_shoulder.x) / 2, y: (m.left_shoulder.y + m.right_shoulder.y) / 2 }
+      : (hasLS ? m.left_shoulder : m.right_shoulder);
+
+    if (hasLH || hasRH) {
+      const midH = hasLH && hasRH
+        ? { x: (m.left_hip.x + m.right_hip.x) / 2, y: (m.left_hip.y + m.right_hip.y) / 2 }
+        : (hasLH ? m.left_hip : m.right_hip);
+      const torsoAngle = (Math.atan2(Math.abs(midH.y - midS.y), Math.abs(midH.x - midS.x)) * 180) / Math.PI;
+      const sideLimit = currentPostureMode === 'side' ? SIDE_EXIT_TORSO_DEG : SIDE_ENTER_TORSO_DEG;
+
+      if (torsoAngle <= sideLimit) {
+        const kneePairs = [
+          [m.left_shoulder, m.left_hip, m.left_knee],
+          [m.right_shoulder, m.right_hip, m.right_knee]
+        ];
+        for (const [s, h, k] of kneePairs) {
+          if (isValidKp(s, 0.35) && isValidKp(h, 0.35) && isValidKp(k, 0.42)) {
+            if (computeAngle(s, h, k) < MIN_SIDE_HIP_ANGLE_DEG) {
+              return { ok: false, reason: 'Keep your body straight' };
+            }
+            break;
+          }
+        }
+        return { ok: true, mode: 'side', midS };
+      }
+
+      if (hasLS && hasRS) {
+        const shoulderW = dist(m.left_shoulder, m.right_shoulder);
+        const hipBelowShoulderY = midH.y - midS.y;
+        if (shoulderW > 20 && hipBelowShoulderY > shoulderW * MAX_FRONT_STANDING_RATIO) {
+          return { ok: false, reason: 'Get in pushup position (standing ignored)' };
+        }
       }
     }
+
+    if (hasLS && hasRS) {
+      return { ok: true, mode: 'front', midS, shoulderW: dist(m.left_shoulder, m.right_shoulder) };
+    }
+
+    return { ok: false, reason: 'Show both shoulders (front) or hips (side)' };
+  }
+
+  function pickBestArm(keypoints) {
+    const m = kpMap(keypoints);
+    const left = [m.left_shoulder, m.left_elbow, m.left_wrist];
+    const right = [m.right_shoulder, m.right_elbow, m.right_wrist];
+
+    const leftValid = left.every((k) => isValidKp(k, MIN_CONF));
+    const rightValid = right.every((k) => isValidKp(k, MIN_CONF));
+
+    // Lock active arm mid-rep so a momentary confidence flicker never wipes the rep
+    if (phase === 'down') {
+      if (activeArmSide === 'L' && leftValid) return { side: 'L', points: left };
+      if (activeArmSide === 'R' && rightValid) return { side: 'R', points: right };
+    }
+
+    const leftScore = leftValid ? (left[0].score + left[1].score + left[2].score) / 3 : -1;
+    const rightScore = rightValid ? (right[0].score + right[1].score + right[2].score) / 3 : -1;
+
+    if (leftScore < 0 && rightScore < 0) return null;
+    if (activeArmSide === 'L' && leftValid && (!rightValid || rightScore < leftScore + ARM_SWITCH_MARGIN)) {
+      return { side: 'L', points: left };
+    }
+    if (activeArmSide === 'R' && rightValid && (!leftValid || leftScore < rightScore + ARM_SWITCH_MARGIN)) {
+      return { side: 'R', points: right };
+    }
+    return leftScore >= rightScore ? { side: 'L', points: left } : { side: 'R', points: right };
+  }
+
+  // ---- Flexible Pushup Posture Validator (Front View w/o Knees + Side View w/ Hysteresis) ----
+function extractBodySample(videoEl, keypoints) {
+    const m = kpMap(keypoints);
+    const req = ['left_shoulder', 'right_shoulder', 'left_hip', 'right_hip', 'left_knee', 'right_knee'];
+    if (!req.every((n) => isValidKp(m[n], 0.28))) {
+      return { ok: false, reason: 'Show shoulders, hips & knees' };
+    }
+
+    const shoulderW = dist(m.left_shoulder, m.right_shoulder);
+    const midS = { x: (m.left_shoulder.x + m.right_shoulder.x) / 2, y: (m.left_shoulder.y + m.right_shoulder.y) / 2 };
+    const midH = { x: (m.left_hip.x + m.right_hip.x) / 2, y: (m.left_hip.y + m.right_hip.y) / 2 };
+    const midK = { x: (m.left_knee.x + m.right_knee.x) / 2, y: (m.left_knee.y + m.right_knee.y) / 2 };
+
+    const torsoLen = dist(midS, midH);
+    const thighLen = dist(midH, midK);
+    if (torsoLen < 22 || thighLen < 18 || shoulderW < 14) {
+      return { ok: false, reason: 'Move back slightly' };
+    }
+
+    const ratios = {
+      shoulderToTorso: shoulderW / torsoLen,
+      torsoToThigh: torsoLen / thighLen,
+      upperToForearm: null,
+      thighToShin: null
+    };
+
+    if (isValidKp(m.left_ankle, 0.28) && isValidKp(m.right_ankle, 0.28)) {
+      const midA = { x: (m.left_ankle.x + m.right_ankle.x) / 2, y: (m.left_ankle.y + m.right_ankle.y) / 2 };
+      const shinLen = dist(midK, midA);
+      if (shinLen > 14) ratios.thighToShin = thighLen / shinLen;
+    }
+
+    const ls = [m.left_shoulder, m.left_elbow, m.left_wrist];
+    const rs = [m.right_shoulder, m.right_elbow, m.right_wrist];
+    if (ls.every((p) => isValidKp(p, 0.28))) {
+      const f = dist(ls[1], ls[2]);
+      if (f > 10) ratios.upperToForearm = dist(ls[0], ls[1]) / f;
+    } else if (rs.every((p) => isValidKp(p, 0.28))) {
+      const f = dist(rs[1], rs[2]);
+      if (f > 10) ratios.upperToForearm = dist(rs[0], rs[1]) / f;
+    }
+
+    return { ok: true, sample: ratios };
+  }
+
+  // Only compare torso colors captured in pushup position (never standing limb ratios,
+  // which foreshorten heavily as elbows bend in 2D camera view)
+  function checkLiveBodyConsistency(keypoints) {
+    if (!sessionTorsoHist) return true;
+    const m = kpMap(keypoints);
+    const fullTorsoVisible =
+      isValidKp(m.left_shoulder, 0.35) &&
+      isValidKp(m.right_shoulder, 0.35) &&
+      isValidKp(m.left_hip, 0.35) &&
+      isValidKp(m.right_hip, 0.35);
+    if (!fullTorsoVisible) return true;
+
+    const liveHist = extractTorsoHistogram(el.video, keypoints);
+    if (!liveHist) return true;
+    return histogramSimilarity(sessionTorsoHist, liveHist) >= 0.25;
+  }
+
+  // ---- Flexible Pushup Posture Validator (Front View w/o Knees + Side View w/ Hysteresis) ----
+  function checkPushupPosture(keypoints) {
+    const m = kpMap(keypoints);
+    const hasLS = isValidKp(m.left_shoulder, MIN_CONF);
+    const hasRS = isValidKp(m.right_shoulder, MIN_CONF);
+    const hasLH = isValidKp(m.left_hip, 0.30);
+    const hasRH = isValidKp(m.right_hip, 0.30);
+
+    if (!hasLS && !hasRS) {
+      return { ok: false, reason: 'Keep your shoulders in view' };
+    }
+
+    const midS = hasLS && hasRS
+      ? { x: (m.left_shoulder.x + m.right_shoulder.x) / 2, y: (m.left_shoulder.y + m.right_shoulder.y) / 2 }
+      : (hasLS ? m.left_shoulder : m.right_shoulder);
+
+    if (hasLH || hasRH) {
+      const midH = hasLH && hasRH
+        ? { x: (m.left_hip.x + m.right_hip.x) / 2, y: (m.left_hip.y + m.right_hip.y) / 2 }
+        : (hasLH ? m.left_hip : m.right_hip);
+      const torsoAngle = (Math.atan2(Math.abs(midH.y - midS.y), Math.abs(midH.x - midS.x)) * 180) / Math.PI;
+      const sideLimit = currentPostureMode === 'side' ? SIDE_EXIT_TORSO_DEG : SIDE_ENTER_TORSO_DEG;
+
+      if (torsoAngle <= sideLimit) {
+        const kneePairs = [
+          [m.left_shoulder, m.left_hip, m.left_knee],
+          [m.right_shoulder, m.right_hip, m.right_knee]
+        ];
+        for (const [s, h, k] of kneePairs) {
+          if (isValidKp(s, 0.35) && isValidKp(h, 0.35) && isValidKp(k, 0.42)) {
+            if (computeAngle(s, h, k) < MIN_SIDE_HIP_ANGLE_DEG) {
+              return { ok: false, reason: 'Keep your body straight' };
+            }
+            break;
+          }
+        }
+        return { ok: true, mode: 'side', midS };
+      }
+
+      if (hasLS && hasRS) {
+        const shoulderW = dist(m.left_shoulder, m.right_shoulder);
+        const hipBelowShoulderY = midH.y - midS.y;
+        if (shoulderW > 20 && hipBelowShoulderY > shoulderW * MAX_FRONT_STANDING_RATIO) {
+          return { ok: false, reason: 'Get in pushup position (standing ignored)' };
+        }
+      }
+    }
+
+    if (hasLS && hasRS) {
+      return { ok: true, mode: 'front', midS, shoulderW: dist(m.left_shoulder, m.right_shoulder) };
+    }
+
+    return { ok: false, reason: 'Show both shoulders (front) or hips (side)' };
+  }
+
+  function pickBestArm(keypoints) {
+    const m = kpMap(keypoints);
+    const left = [m.left_shoulder, m.left_elbow, m.left_wrist];
+    const right = [m.right_shoulder, m.right_elbow, m.right_wrist];
+
+    const leftValid = left.every((k) => isValidKp(k, MIN_CONF));
+    const rightValid = right.every((k) => isValidKp(k, MIN_CONF));
+
+    // Lock active arm mid-rep so a momentary confidence flicker never wipes the rep
+    if (phase === 'down') {
+      if (activeArmSide === 'L' && leftValid) return { side: 'L', points: left };
+      if (activeArmSide === 'R' && rightValid) return { side: 'R', points: right };
+    }
+
+    const leftScore = leftValid ? (left[0].score + left[1].score + left[2].score) / 3 : -1;
+    const rightScore = rightValid ? (right[0].score + right[1].score + right[2].score) / 3 : -1;
+
+    if (leftScore < 0 && rightScore < 0) return null;
+    if (activeArmSide === 'L' && leftValid && (!rightValid || rightScore < leftScore + ARM_SWITCH_MARGIN)) {
+      return { side: 'L', points: left };
+    }
+    if (activeArmSide === 'R' && rightValid && (!leftValid || leftScore < rightScore + ARM_SWITCH_MARGIN)) {
+      return { side: 'R', points: right };
+    }
+    return leftScore >= rightScore ? { side: 'L', points: left } : { side: 'R', points: right };
+  }
+
+    // Lock active arm mid-rep so a momentary confidence flicker never wipes the rep
+    if (phase === 'down') {
+      if (activeArmSide === 'L' && leftValid) return { side: 'L', points: left };
+      if (activeArmSide === 'R' && rightValid) return { side: 'R', points: right };
+    }
+
+    const leftScore = leftValid ? (left[0].score + left[1].score + left[2].score) / 3 : -1;
+    const rightScore = rightValid ? (right[0].score + right[1].score + right[2].score) / 3 : -1;
+
+    if (leftScore < 0 && rightScore < 0) return null;
+    if (activeArmSide === 'L' && leftValid && (!rightValid || rightScore < leftScore + ARM_SWITCH_MARGIN)) {
+      return { side: 'L', points: left };
+    }
+    if (activeArmSide === 'R' && rightValid && (!leftValid || leftScore < rightScore + ARM_SWITCH_MARGIN)) {
+      return { side: 'R', points: right };
+    }
+    return leftScore >= rightScore ? { side: 'L', points: left } : { side: 'R', points: right };
+  }
 
     // Only check thigh-to-shin if knees & ankles happen to be visible
     if (profile.body.thighToShin && isValidKp(m.left_hip, 0.4) && isValidKp(m.left_knee, 0.4) && isValidKp(m.left_ankle, 0.4)) {
@@ -1897,7 +2189,10 @@ function extractFaceSample(videoEl, keypoints, allowTurnedYaw = false) {
       bodyMismatchActive = false;
     }
     countdownActive = false;
-    countdownDone = false;
+    countdownDone = true;
+       sessionTorsoHist = null;
+       bodyMismatchFrames = 0;
+       bodyMismatchActive = false;
     postureGraceCount = 0;
     resetRepAnchor();
 
@@ -2003,23 +2298,202 @@ function extractFaceSample(videoEl, keypoints, allowTurnedYaw = false) {
       lastKeypoints = poses[0]?.keypoints || [];
       aiErrorCount = 0;
       if (lastKeypoints.length > 0) {
-        processMainFrame(lastKeypoints, sessionToken);
+function processMainFrame(keypoints, sessionToken) {
+    if (goalStopTriggered || !isRunning || sessionToken !== cameraSessionId) return;
+
+    // Phase A: Eye-aligned Face Check with soft decay & live % readout
+    if (!sessionVerified) {
+      const sampleRes = extractFaceSample(el.video, keypoints, false);
+      if (!sampleRes.ok) {
+        verifyMatchFrames = Math.max(0, verifyMatchFrames - 1);
+        setPostureBanner(`Face Check: ${sampleRes.reason}`, '');
+        return;
+      }
+      const { total, lumaSim } = compareFaceToProfile(sampleRes.sample, profile.face);
+      const pct = Math.round(total * 100);
+      if (total >= FACE_MATCH_THRESHOLD && lumaSim >= FACE_LUMA_MIN_SIM) {
+        verifyMatchFrames += 1;
+        setPostureBanner(`Verifying ${profile.name} (${pct}%)… ${verifyMatchFrames}/${FACE_MATCH_FRAMES_REQUIRED}`, 'ok');
+        if (verifyMatchFrames >= FACE_MATCH_FRAMES_REQUIRED) {
+          sessionVerified = true;
+          sessionTorsoHist = null;
+          bodyMismatchFrames = 0;
+          bodyMismatchActive = false;
+          playVerifiedSound();
+          startCountdownAndUnlock(sessionToken);
+        }
       } else {
-        verifyMatchFrames = 0;
-        if (countdownDone) handlePostureLost('No body detected in frame');
+        verifyMatchFrames = Math.max(0, verifyMatchFrames - 1);
+        setPostureBanner(`Face mismatch (${pct}% — need ${Math.round(FACE_MATCH_THRESHOLD * 100)}%)`, 'danger');
+        setStatus('Locked', 'warning');
       }
-    } catch (_) {
-      if (!isRunning || sessionToken !== cameraSessionId) return;
-      aiErrorCount += 1;
-      if (!aiFallbackTried && typeof tf !== 'undefined') {
-        aiFallbackTried = true;
-        try { await tf.setBackend('cpu'); await tf.ready(); } catch (_) {}
-      } else if (aiErrorCount >= 3) {
-        aiDisabled = true;
-        setStatus('AI stopped', 'warning');
+      return;
+    }
+
+    // Phase B: Hold during the 3-2-1 countdown
+    if (!countdownDone || countdownActive) {
+      return;
+    }
+
+    // Phase C: Continuous torso presence check (re-anchored in actual pushup position)
+    if (!checkLiveBodyConsistency(keypoints)) {
+      bodyMismatchFrames += 1;
+      if (bodyMismatchFrames >= 15) {
+        bodyMismatchActive = true;
+        candidateFrames = 0;
+        setPostureBanner('Different person detected — counting paused', 'danger');
+        return;
       }
-    } finally {
-      isDetecting = false;
+    } else {
+      bodyMismatchFrames = Math.max(0, bodyMismatchFrames - 1);
+      if (bodyMismatchActive && bodyMismatchFrames === 0) bodyMismatchActive = false;
+    }
+    if (bodyMismatchActive) return;
+
+    // Phase D: Front (knees-free) & Side Posture Gate
+    const posture = checkPushupPosture(keypoints);
+    if (!posture.ok) {
+      handlePostureLost(posture.reason);
+      return;
+    }
+
+    const best = pickBestArm(keypoints);
+    if (!best) {
+      handlePostureLost('Keep hands & elbows in frame');
+      return;
+    }
+
+    if (!sessionTorsoHist) {
+      sessionTorsoHist = extractTorsoHistogram(el.video, keypoints);
+    }
+
+    postureGraceCount = 0;
+
+    // Reset baseline only if switching between front and side while at top of rep
+    if (currentPostureMode !== posture.mode && phase === 'up') {
+      resetRepAnchor();
+      candidateFrames = 0;
+    }
+    currentPostureMode = posture.mode;
+
+    const [shoulder, elbow, wrist] = best.points;
+    const armLen = Math.max(10, dist(shoulder, elbow) + dist(elbow, wrist));
+    const scale = posture.mode === 'front' ? Math.max(armLen * 0.85, posture.shoulderW || 40) : armLen;
+    const trackedShoulderY = posture.mode === 'front' ? posture.midS.y : shoulder.y;
+    const trackedWristY = posture.mode === 'front' ? getStableWristY(keypoints, wrist) : wrist.y;
+
+    // Reject hands waving above shoulders in UP phase (never abort deep reps on a floor camera)
+    if (phase === 'up' && trackedWristY < trackedShoulderY - scale * 0.35) {
+      handlePostureLost('Keep your hands planted down');
+      return;
+    }
+
+    setPostureBanner(posture.mode === 'front' ? 'Front view locked' : 'Side view locked', 'ok');
+
+    if (activeArmSide !== best.side) {
+      activeArmSide = best.side;
+      candidateFrames = 0;
+      smoothedAngle = computeAngle(shoulder, elbow, wrist);
+      if (phase === 'up') resetRepAnchor();
+    } else {
+      const rawAngle = computeAngle(shoulder, elbow, wrist);
+      smoothedAngle = smoothedAngle * 0.50 + rawAngle * 0.50;
+    }
+
+    const downAngleLimit = posture.mode === 'front' ? FRONT_DOWN_ANGLE : SIDE_DOWN_ANGLE;
+    const upAngleLimit = posture.mode === 'front' ? FRONT_UP_ANGLE : SIDE_UP_ANGLE;
+    const gap = trackedWristY - trackedShoulderY;
+
+    if (phase === 'up') {
+      // Adaptive baselines: immune to single-frame spikes while tracking real plank height
+      if (upShoulderY === null) {
+        upShoulderY = trackedShoulderY;
+      } else if (trackedShoulderY < upShoulderY) {
+        upShoulderY = upShoulderY * 0.55 + trackedShoulderY * 0.45;
+      } else {
+        upShoulderY = upShoulderY * 0.98 + trackedShoulderY * 0.02;
+      }
+
+      if (upWristY === null) upWristY = trackedWristY;
+      else upWristY = upWristY * 0.86 + trackedWristY * 0.14;
+
+      if (upGap === null) {
+        upGap = gap;
+      } else if (gap > upGap) {
+        upGap = upGap * 0.55 + gap * 0.45;
+      } else {
+        upGap = upGap * 0.98 + gap * 0.02;
+      }
+
+      const dropSoFar = trackedShoulderY - upShoulderY;
+      const compressedFront = posture.mode === 'front' && upGap > scale * 0.16 && gap <= upGap * 0.72 && dropSoFar >= Math.max(7, scale * 0.08);
+      const bentElbow = smoothedAngle <= downAngleLimit && (posture.mode === 'side' || dropSoFar >= Math.max(5, scale * 0.05));
+
+      if (bentElbow || compressedFront) {
+        candidateFrames += 1;
+        if (candidateFrames >= HOLD_FRAMES) {
+          phase = 'down';
+          candidateFrames = 0;
+          maxShoulderDropInRep = Math.max(0, dropSoFar);
+          maxWristDriftInRep = Math.abs(trackedWristY - upWristY);
+          minGapInRep = gap;
+          el.livePhase.textContent = 'DOWN';
+          updateFullscreenHud();
+        }
+      } else {
+        candidateFrames = 0;
+      }
+    } else if (phase === 'down') {
+      const dropSoFar = upShoulderY !== null ? trackedShoulderY - upShoulderY : 0;
+      maxShoulderDropInRep = Math.max(maxShoulderDropInRep, dropSoFar);
+      if (upWristY !== null) {
+        maxWristDriftInRep = Math.max(maxWristDriftInRep, Math.abs(trackedWristY - upWristY));
+      }
+      minGapInRep = minGapInRep === null ? gap : Math.min(minGapInRep, gap);
+
+      const now = performance.now();
+      const shoulderRoseBack = upShoulderY === null || trackedShoulderY <= upShoulderY + maxShoulderDropInRep * 0.65;
+      const extendedBack = smoothedAngle >= upAngleLimit || (posture.mode === 'front' && upGap !== null && gap >= upGap * 0.78 && shoulderRoseBack);
+
+      if (extendedBack && shoulderRoseBack && now - lastRepTime >= MIN_REP_INTERVAL_MS) {
+        candidateFrames += 1;
+        if (candidateFrames >= HOLD_FRAMES) {
+          const minDropRequired = Math.max(7, scale * (posture.mode === 'front' ? FRONT_SHOULDER_DROP_FACTOR : SIDE_SHOULDER_DROP_FACTOR));
+          const wristPlantedOk = maxWristDriftInRep <= Math.max(maxShoulderDropInRep * 1.15, scale * 0.34);
+
+          phase = 'up';
+          candidateFrames = 0;
+
+          if (maxShoulderDropInRep >= minDropRequired && wristPlantedOk) {
+            lastRepTime = now;
+            const goal = getActiveGoalState();
+            const prevTotal = goal.done + liveSetReps;
+            liveSetReps += 1;
+            const newTotal = goal.done + liveSetReps;
+            const crossedGoal = prevTotal < goal.target && newTotal >= goal.target;
+
+            lastRepFlashUntil = now + 450;
+            el.liveSetReps.textContent = String(liveSetReps);
+            el.livePhase.textContent = 'UP';
+            updateLiveLeftReadout();
+            updateFullscreenHud();
+
+            triggerBigRepFlash(liveSetReps);
+            playRepSound(crossedGoal);
+
+            if (crossedGoal) {
+              triggerGoalAutoStop(sessionToken);
+            }
+          } else {
+            el.livePhase.textContent = 'UP';
+            updateFullscreenHud();
+            setPostureBanner('Rep ignored — drop chest with hands planted', '');
+          }
+          resetRepAnchor();
+        }
+      } else {
+        candidateFrames = 0;
+      }
     }
   }
 
