@@ -841,9 +841,24 @@ h2 { margin: 0; font-size: 1.05rem; font-weight: 700; }
 }
 
 .scan-video,
-.scan-canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.scan-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+.scan-video {
+  z-index: 0;
+  background: #06090f;
+}
 .scan-video.mirrored { transform: scaleX(-1); }
-
+.scan-canvas {
+  z-index: 1;
+  background: transparent;
+  pointer-events: none;
+}
 .face-oval {
   position: absolute;
   top: 50%;
