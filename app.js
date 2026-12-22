@@ -1768,18 +1768,11 @@
     }
   }
 
-  function compositeRecordingFrame() {
+function compositeRecordingFrame() {
     if (!recordCanvas || !recordCtx || el.video.readyState < 2) return;
     const w = recordCanvas.width, h = recordCanvas.height;
     recordCtx.fillStyle = '#06090f';
     recordCtx.fillRect(0, 0, w, h);
-    recordCtx.save();
-    if (facingMode === 'user') {
-      recordCtx.translate(w, 0);
-      recordCtx.scale(-1, 1);
-    }
-    recordCtx.drawImage(el.video, 0, 0, w, h);
-    recordCtx.restore();
     recordCtx.drawImage(el.canvas, 0, 0, w, h);
     drawRecordingStamp(recordCtx, w, h);
   }
@@ -1787,17 +1780,29 @@
   function loop(sessionToken) {
     if (!isRunning || sessionToken !== cameraSessionId) return;
 
+    const mirror = facingMode === 'user';
     if (el.video.readyState >= 2 && el.video.videoWidth > 0) {
       if (el.canvas.width !== el.video.videoWidth || el.canvas.height !== el.video.videoHeight) {
         el.canvas.width = el.video.videoWidth;
         el.canvas.height = el.video.videoHeight;
       }
-      runPoseDetection(sessionToken);
-    }
 
-    ctx.clearRect(0, 0, el.canvas.width, el.canvas.height);
-    if (lastKeypoints.length > 0 && countdownDone) {
-      drawSkeletonOn(ctx, el.canvas.width, el.canvas.height, lastKeypoints, facingMode === 'user');
+      ctx.clearRect(0, 0, el.canvas.width, el.canvas.height);
+      ctx.save();
+      if (mirror) {
+        ctx.translate(el.canvas.width, 0);
+        ctx.scale(-1, 1);
+      }
+      ctx.drawImage(el.video, 0, 0, el.canvas.width, el.canvas.height);
+      ctx.restore();
+
+      if (lastKeypoints.length > 0 && countdownDone) {
+        drawSkeletonOn(ctx, el.canvas.width, el.canvas.height, lastKeypoints, mirror);
+      }
+
+      runPoseDetection(sessionToken);
+    } else {
+      ctx.clearRect(0, 0, el.canvas.width, el.canvas.height);
     }
 
     if (isRecording) compositeRecordingFrame();
@@ -2628,7 +2633,7 @@
     obBodyCtx.clearRect(0, 0, el.obBodyCanvas.width, el.obBodyCanvas.height);
   }
 
-  async function startOnboardingScan(mode) {
+async function startOnboardingScan(mode) {
     initAudio();
     stopOnboardingCamera();
     obScanMode = mode;
@@ -2651,169 +2656,202 @@
       const s = await getCameraStream('user');
       if (token !== obSessionId) { s.getTracks().forEach((t) => t.stop()); return; }
       obStream = s;
-      videoEl.srcObject = s;
+      videoEl.setAttribute('playsinline', '');
+      videoEl.setAttribute('webkit-playsinline', '');
       videoEl.playsInline = true;
       videoEl.muted = true;
+      videoEl.autoplay = true;
+      videoEl.classList.add('mirrored');
+      videoEl.srcObject = s;
       await waitForVideoReady(videoEl, 3000);
+      if (token !== obSessionId) return;
       try { await videoEl.play(); } catch (_) {}
+      if (token !== obSessionId) return;
       canvasEl.width = videoEl.videoWidth || 640;
       canvasEl.height = videoEl.videoHeight || 480;
 
+      let obDet = null;
+      let lastObKeypoints = [];
+      let lastObBodyOk = false;
+
+      const runObDetection = async () => {
+        if (!obDet || obDetecting || token !== obSessionId || !obScanMode) return;
+        if (videoEl.readyState < 2 || videoEl.videoWidth === 0) return;
+
+        obDetecting = true;
+        try {
+          const poses = await obDet.estimatePoses(videoEl, { flipHorizontal: false });
+          if (token !== obSessionId || !obScanMode) return;
+          const kps = poses[0]?.keypoints || [];
+          lastObKeypoints = kps;
+
+          if (mode === 'face') {
+            if (obFaceSubPhase === 'straight') {
+              const res = extractFaceSample(videoEl, kps, false);
+              if (res.ok) {
+                if (obSamples.length > 0) {
+                  const prevMean = {
+                    lumaVec: normalizeZeroMean(avgVectors(obSamples.map((x) => x.lumaVec))),
+                    gradVec: normalizeUnit(avgVectors(obSamples.map((x) => x.gradVec))),
+                    bands: avgVectors(obSamples.map((x) => x.bands)),
+                    noseDropRatio: obSamples[0].noseDropRatio,
+                    earToEyeRatio: obSamples[0].earToEyeRatio
+                  };
+                  if (compareFaceToProfile(res.sample, prevMean).total < 0.65) {
+                    obSamples = [];
+                    pillEl.textContent = 'Hold steady';
+                    hintEl.textContent = 'Face changed — stay centered and hold still.';
+                    return;
+                  }
+                }
+                obSamples.push(res.sample);
+                pillEl.textContent = `Straight ${obSamples.length}/${FACE_ENROLL_STRAIGHT_FRAMES}`;
+                hintEl.textContent = 'Look straight and hold still…';
+                if (obSamples.length >= FACE_ENROLL_STRAIGHT_FRAMES) {
+                  obDraftFace = {
+                    lumaVec: normalizeZeroMean(avgVectors(obSamples.map((x) => x.lumaVec))),
+                    gradVec: normalizeUnit(avgVectors(obSamples.map((x) => x.gradVec))),
+                    bands: avgVectors(obSamples.map((x) => x.bands)),
+                    noseDropRatio: obSamples.reduce((a, b) => a + b.noseDropRatio, 0) / obSamples.length,
+                    earToEyeRatio: (() => {
+                      const ears = obSamples.map((x) => x.earToEyeRatio).filter((v) => v !== null);
+                      return ears.length ? ears.reduce((a, b) => a + b, 0) / ears.length : null;
+                    })()
+                  };
+                  obDraftFaceThumb = obSamples[obSamples.length - 1].thumb;
+                  obFaceBaseYaw = obSamples.reduce((a, b) => a + b.signedYaw, 0) / obSamples.length;
+                  obFaceSubPhase = 'turn';
+                  obTurnFrames = 0;
+                  playTone(620, 90, 0, 'sine', 0.12);
+                  pillEl.textContent = 'Turn head';
+                  hintEl.textContent = 'Now turn your head slightly left or right for liveness check.';
+                  el.obFaceInstructions.textContent = 'Liveness check: gently turn your head slightly left or right while staying in the oval.';
+                }
+              } else {
+                pillEl.textContent = 'Align face';
+                hintEl.textContent = res.reason;
+              }
+            } else {
+              const res = extractFaceSample(videoEl, kps, true);
+              if (res.ok) {
+                const yawDelta = Math.abs(res.sample.signedYaw - obFaceBaseYaw);
+                const stillSimilar = compareFaceToProfile(res.sample, obDraftFace).lumaSim >= 0.30;
+                if (yawDelta >= 0.22 && stillSimilar) {
+                  obTurnFrames += 1;
+                  pillEl.textContent = `Liveness ${obTurnFrames}/${FACE_ENROLL_TURN_FRAMES}`;
+                  hintEl.textContent = 'Hold that angle…';
+                  if (obTurnFrames >= FACE_ENROLL_TURN_FRAMES) {
+                    playVerifiedSound();
+                    showOnboardingStep(3);
+                    return;
+                  }
+                } else if (!stillSimilar) {
+                  obTurnFrames = 0;
+                  hintEl.textContent = 'Keep the same person inside the oval and turn gently.';
+                } else {
+                  hintEl.textContent = 'Turn your head a bit more to the left or right.';
+                }
+              } else {
+                hintEl.textContent = res.reason;
+              }
+            }
+          } else {
+            const res = extractBodySample(videoEl, kps);
+            lastObBodyOk = res.ok;
+            if (res.ok) {
+              if (obSamples.length > 0) {
+                const refS = obSamples[0].shoulderToTorso;
+                const refT = obSamples[0].torsoToThigh;
+                const diffS = Math.abs(res.sample.shoulderToTorso - refS) / Math.max(0.01, refS);
+                const diffT = Math.abs(res.sample.torsoToThigh - refT) / Math.max(0.01, refT);
+                if (diffS > 0.28 || diffT > 0.28) {
+                  obSamples = [];
+                  pillEl.textContent = 'Hold still';
+                  hintEl.textContent = 'Pose shifted — keep yourself steady in frame.';
+                  return;
+                }
+              }
+              obSamples.push(res.sample);
+              pillEl.textContent = `Scanning ${obSamples.length}/${BODY_ENROLL_FRAMES}`;
+              hintEl.textContent = 'Hold pose…';
+              if (obSamples.length >= BODY_ENROLL_FRAMES) {
+                const avgField = (key) => {
+                  const vals = obSamples.map((x) => x[key]).filter((v) => v !== null);
+                  return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+                };
+                obDraftBody = {
+                  shoulderToTorso: avgField('shoulderToTorso'),
+                  torsoToThigh: avgField('torsoToThigh'),
+                  upperToForearm: avgField('upperToForearm'),
+                  thighToShin: avgField('thighToShin')
+                };
+                saveProfile({
+                  version: 2,
+                  name: obDraftName,
+                  face: obDraftFace,
+                  faceThumb: obDraftFaceThumb,
+                  body: obDraftBody,
+                  enrolledAt: Date.now()
+                });
+                playVerifiedSound();
+                stopOnboardingCamera();
+                el.onboardingScreen.classList.add('hidden');
+                renderStats();
+                syncMemberToServer();
+                showNotice(`Security profile saved for ${obDraftName}. You're ready to start!`);
+                return;
+              }
+            } else {
+              pillEl.textContent = 'Step back';
+              hintEl.textContent = res.reason;
+            }
+          }
+        } catch (_) {
+        } finally {
+          obDetecting = false;
+        }
+      };
+
+      const tick = () => {
+        if (token !== obSessionId || !obScanMode) return;
+        if (videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
+          if (canvasEl.width !== videoEl.videoWidth || canvasEl.height !== videoEl.videoHeight) {
+            canvasEl.width = videoEl.videoWidth;
+            canvasEl.height = videoEl.videoHeight;
+          }
+          ctxEl.clearRect(0, 0, canvasEl.width, canvasEl.height);
+          ctxEl.save();
+          ctxEl.translate(canvasEl.width, 0);
+          ctxEl.scale(-1, 1);
+          ctxEl.drawImage(videoEl, 0, 0, canvasEl.width, canvasEl.height);
+          ctxEl.restore();
+
+          if (mode === 'body' && lastObKeypoints.length > 0) {
+            drawSkeletonOn(
+              ctxEl,
+              canvasEl.width,
+              canvasEl.height,
+              lastObKeypoints,
+              true,
+              lastObBodyOk ? '#22c55e' : '#f59e0b'
+            );
+          }
+
+          runObDetection();
+        }
+        obRafId = requestAnimationFrame(tick);
+      };
+
+      obRafId = requestAnimationFrame(tick);
+
       const det = await ensureDetector();
-      if (token !== obSessionId) return;
+      if (token !== obSessionId || !obScanMode) return;
       if (!det) {
         pillEl.textContent = aiStatus;
         hintEl.textContent = 'AI model failed to load. Check internet connection and try again.';
         return;
       }
-
-      const tick = async () => {
-        if (token !== obSessionId || !obScanMode) return;
-        if (videoEl.readyState >= 2 && videoEl.videoWidth > 0 && !obDetecting) {
-          if (canvasEl.width !== videoEl.videoWidth || canvasEl.height !== videoEl.videoHeight) {
-            canvasEl.width = videoEl.videoWidth;
-            canvasEl.height = videoEl.videoHeight;
-          }
-          obDetecting = true;
-          try {
-            const poses = await det.estimatePoses(videoEl, { flipHorizontal: false });
-            if (token !== obSessionId) return;
-            const kps = poses[0]?.keypoints || [];
-            ctxEl.clearRect(0, 0, canvasEl.width, canvasEl.height);
-
-            if (mode === 'face') {
-              if (obFaceSubPhase === 'straight') {
-                const res = extractFaceSample(videoEl, kps, false);
-                if (res.ok) {
-                  // Reject inconsistent frames during enrollment (e.g., someone else stepping in)
-                  if (obSamples.length > 0) {
-                    const prevMean = {
-                      lumaVec: normalizeZeroMean(avgVectors(obSamples.map((x) => x.lumaVec))),
-                      gradVec: normalizeUnit(avgVectors(obSamples.map((x) => x.gradVec))),
-                      bands: avgVectors(obSamples.map((x) => x.bands)),
-                      noseDropRatio: obSamples[0].noseDropRatio,
-                      earToEyeRatio: obSamples[0].earToEyeRatio
-                    };
-                    if (compareFaceToProfile(res.sample, prevMean).total < 0.65) {
-                      obSamples = [];
-                      pillEl.textContent = 'Hold steady';
-                      hintEl.textContent = 'Face changed — stay centered and hold still.';
-                      obRafId = requestAnimationFrame(tick);
-                      return;
-                    }
-                  }
-                  obSamples.push(res.sample);
-                  pillEl.textContent = `Straight ${obSamples.length}/${FACE_ENROLL_STRAIGHT_FRAMES}`;
-                  hintEl.textContent = 'Look straight and hold still…';
-                  if (obSamples.length >= FACE_ENROLL_STRAIGHT_FRAMES) {
-                    obDraftFace = {
-                      lumaVec: normalizeZeroMean(avgVectors(obSamples.map((x) => x.lumaVec))),
-                      gradVec: normalizeUnit(avgVectors(obSamples.map((x) => x.gradVec))),
-                      bands: avgVectors(obSamples.map((x) => x.bands)),
-                      noseDropRatio: obSamples.reduce((a, b) => a + b.noseDropRatio, 0) / obSamples.length,
-                      earToEyeRatio: (() => {
-                        const ears = obSamples.map((x) => x.earToEyeRatio).filter((v) => v !== null);
-                        return ears.length ? ears.reduce((a, b) => a + b, 0) / ears.length : null;
-                      })()
-                    };
-                    obDraftFaceThumb = obSamples[obSamples.length - 1].thumb;
-                    obFaceBaseYaw = obSamples.reduce((a, b) => a + b.signedYaw, 0) / obSamples.length;
-                    obFaceSubPhase = 'turn';
-                    obTurnFrames = 0;
-                    playTone(620, 90, 0, 'sine', 0.12);
-                    pillEl.textContent = 'Turn head';
-                    hintEl.textContent = 'Now turn your head slightly left or right for liveness check.';
-                    el.obFaceInstructions.textContent = 'Liveness check: gently turn your head slightly left or right while staying in the oval.';
-                  }
-                } else {
-                  pillEl.textContent = 'Align face';
-                  hintEl.textContent = res.reason;
-                }
-              } else {
-                // Stage 2: slight left/right turn liveness check
-                const res = extractFaceSample(videoEl, kps, true);
-                if (res.ok) {
-                  const yawDelta = Math.abs(res.sample.signedYaw - obFaceBaseYaw);
-                  const stillSimilar = compareFaceToProfile(res.sample, obDraftFace).lumaSim >= 0.30;
-                  if (yawDelta >= 0.22 && stillSimilar) {
-                    obTurnFrames += 1;
-                    pillEl.textContent = `Liveness ${obTurnFrames}/${FACE_ENROLL_TURN_FRAMES}`;
-                    hintEl.textContent = 'Hold that angle…';
-                    if (obTurnFrames >= FACE_ENROLL_TURN_FRAMES) {
-                      playVerifiedSound();
-                      showOnboardingStep(3);
-                      return;
-                    }
-                  } else if (!stillSimilar) {
-                    obTurnFrames = 0;
-                    hintEl.textContent = 'Keep the same person inside the oval and turn gently.';
-                  } else {
-                    hintEl.textContent = 'Turn your head a bit more to the left or right.';
-                  }
-                } else {
-                  hintEl.textContent = res.reason;
-                }
-              }
-            } else {
-              const res = extractBodySample(videoEl, kps);
-              drawSkeletonOn(ctxEl, canvasEl.width, canvasEl.height, kps, true, res.ok ? '#22c55e' : '#f59e0b');
-              if (res.ok) {
-                if (obSamples.length > 0) {
-                  const refS = obSamples[0].shoulderToTorso;
-                  const refT = obSamples[0].torsoToThigh;
-                  const diffS = Math.abs(res.sample.shoulderToTorso - refS) / Math.max(0.01, refS);
-                  const diffT = Math.abs(res.sample.torsoToThigh - refT) / Math.max(0.01, refT);
-                  if (diffS > 0.28 || diffT > 0.28) {
-                    obSamples = [];
-                    pillEl.textContent = 'Hold still';
-                    hintEl.textContent = 'Pose shifted — keep yourself steady in frame.';
-                    obRafId = requestAnimationFrame(tick);
-                    return;
-                  }
-                }
-                obSamples.push(res.sample);
-                pillEl.textContent = `Scanning ${obSamples.length}/${BODY_ENROLL_FRAMES}`;
-                hintEl.textContent = 'Hold pose…';
-                if (obSamples.length >= BODY_ENROLL_FRAMES) {
-                  const avgField = (key) => {
-                    const vals = obSamples.map((x) => x[key]).filter((v) => v !== null);
-                    return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
-                  };
-                  obDraftBody = {
-                    shoulderToTorso: avgField('shoulderToTorso'),
-                    torsoToThigh: avgField('torsoToThigh'),
-                    upperToForearm: avgField('upperToForearm'),
-                    thighToShin: avgField('thighToShin')
-                  };
-                  saveProfile({
-                    version: 2,
-                    name: obDraftName,
-                    face: obDraftFace,
-                    faceThumb: obDraftFaceThumb,
-                    body: obDraftBody,
-                    enrolledAt: Date.now()
-                  });
-                  playVerifiedSound();
-                  stopOnboardingCamera();
-                  el.onboardingScreen.classList.add('hidden');
-                  renderStats();
-                  syncMemberToServer();
-                  showNotice(`Security profile saved for ${obDraftName}. You're ready to start!`);
-                  return;
-                }
-              } else {
-                pillEl.textContent = 'Step back';
-                hintEl.textContent = res.reason;
-              }
-            }
-          } catch (_) {
-          } finally {
-            obDetecting = false;
-          }
-        }
-        obRafId = requestAnimationFrame(tick);
-      };
-      obRafId = requestAnimationFrame(tick);
+      obDet = det;
     } catch (err) {
       pillEl.textContent = 'Cam error';
       hintEl.textContent = `Could not open camera (${err.name || err.message}). Allow camera permission and retry.`;
